@@ -13,9 +13,9 @@ stats, since the value depends on them. The scenario learns the rank, then measu
 | `effect_value` of another spell | `spell_effect_value` of the effect of the token's first `$<id>sN`/`$<id>mN`, `model` `{'effect_spell': id, 'effect': n}` | the tooltip token, label `<rank> effect_value <id>e<n> #<ordinal>` |
 | `max_stacks` | `spell_max_stacks` of spell `<id>` of a `$<id>u` token, `model` `{'effect_spell': id}` | `StackAmount` of that spell, compared exactly |
 | `spell_duration` | `spell_duration_ms` of spell `<id>` of a `$<id>d` token, `model` `{'effect_spell': id}`, label `<rank> spell_duration <id> #<ordinal>` | the token: `Duration` of that spell, capped by `MaxDuration` |
-| `power_cost` | `spell_power_cost` before any cast | `ManaCost` divided by the client display divisor of the power type (1, 10 rage and runic power, 1000 happiness) |
+| `power_cost` | `spell_power_cost` (`SpellInfo::CalcPowerCost`, before any cast; not power actually spent in a cast) | `ManaCost` (or, under `"base_mana_power_cost": true`, ADR 1318, `ManaCost + floor(base_mana.value * ManaCostPercentage / 100)` for `PowerType == 0` and `ManaCost + floor(base_health.value * ManaCostPercentage / 100)` for `PowerType == 4294967294` `POWER_HEALTH` when `base_health` is set, where `base_mana`/`base_health` is the server's create mana/health from `player_class_stats` — proving that `ManaCostPercentage` is applied in `CalcPowerCost`, not that the base mana/health table value itself is right) divided by the client display divisor of the power type (1, 10 rage and runic power, 1000 happiness) |
 | `cooldown_ms` | `cooldown_ms` right after the cast | `max(RecoveryTime, CategoryRecoveryTime)`, as the client tooltip |
-| `aura_amount` | `aura_amount` of the effect after the cast | the same tooltip token as `effect_value`, for an effect that applies an aura |
+| `aura_amount` | `aura_amount` of the effect after the cast | the same tooltip token as `effect_value`, for an effect that applies an aura; for `SPELL_AURA_PERIODIC_DAMAGE` (3) or `SPELL_AURA_PERIODIC_LEECH` (53), times the damage modifiers of the known auras of its school measured on the character, which `SpellDamageBonusDone` applies to the amount at apply (ADR 1388) |
 | `aura_duration_ms` | `aura_duration_ms` after the cast | the `$d` token of the rank, for an instant spell that applies an aura |
 | `known_aura` | `aura` before any learn | the class file; the aura's own tooltip gives its modifier |
 
@@ -28,8 +28,9 @@ other steps leave of the harness's 10000-step limit (`MAX_SCENARIO_STEPS`, `run.
 simulated clock; the harness runs one step per world update); otherwise the effect is read once and its verdict is
 `measured`. Templar: 51 rolled tokens, 2 to 1716 reads (Vindication 501589 102, Reckoning 572741 366).
 
-When the rolled token carries a power term (`$AP`, `$RAP`, `$SP`, `$sp<school>`) and the effect owner has a
-`spell_bonus_data` row with terms (its own row, or for a rank without one the row of the first rank of its
+When a rolled token, or a fixed one (`DieSides` 0 or 1, the single read of an `effect_value`; Ranger Viper's Bite
+803106 in 803104's tooltip, ADR 1349), carries a power term (`$AP`, `$RAP`, `$SP`, `$sp<school>`) and the effect
+owner has a `spell_bonus_data` row with terms (its own row, or for a rank without one the row of the first rank of its
 `SpellRank.dbc` chain, as `SpellMgr::GetSpellBonusData` resolves it; ADR 0688), the reads are modelled before the
 judgement (ADR 0679): a direct damage effect
 (`SCHOOL_DAMAGE`, `HEALTH_LEECH`) adds `ap_bonus` x AP (RAP for a ranged weapon spell outside the melee class) and
@@ -44,11 +45,20 @@ referenced spell, so its `$sN`, `$u` and `$d` are checked as tokens of another s
 801482 and Redemption 801483 as `spell_duration`). The sign of an unsigned expanded token comes from the referenced
 spell's points.
 
+`generate` writes a value scenario for every rank of a spell's progression chain. When the class file sets
+`"skip_ranks_above_level": true`, the ranks whose progression `required_level` exceeds the class file's `level` are
+skipped (`classes.ranks_above_level`, ADR 1344): a level-60 player never learns them (rulings G-32, G-33), and the
+engine downranks an aura cast at a level-60 target (`SpellInfo::GetAuraRankForLevel`). The first rank always stays.
+
 The cast, when a cooldown or an aura is measured, targets the fixture creature `dummy` (entry 36) when an active
-effect has an enemy target (implicit targets 2, 6, 15, 16, 24), a fixture ally player `ally` when an active effect
+effect has an enemy target (implicit targets 2, 6, 15, 16, 24) — placed at `values.cast_distance`, which defaults to
+3 yd for non-ranged ranges (`SpellRange.Flags != 2`) and uses `(RangeMin[0] + RangeMax[0]) / 2` when `RangeMin[0] > 0`
+and the class file sets `"honour_min_range": true` (ADR 1316) — a fixture ally player `ally` when an active effect
 is a resurrection (`SPELL_EFFECT_RESURRECT` 18 or `SPELL_EFFECT_RESURRECT_NEW` 113, `targets_resurrect`) — the ally
 is killed with a `die` step right before the cast, since `TARGET_FLAG_CORPSE_ALLY` needs a dead friendly unit, not
-a living one (Templar: Spiritual Ascension 500688/500757/500758/500759/500760) — and the caster otherwise; an aura
+a living one (Templar: Spiritual Ascension 500688/500757/500758/500759/500760) — or when the rank is listed in
+`value_ally_casts` (ADR 1232, grouping `caster` and `ally` when an active effect uses `TARGET_UNIT_TARGET_RAID` 57,
+and reading ally/raid-targeted aura metrics on `ally`), and the caster otherwise; an aura
 whose target is the caster is read on the caster. A cost in a power other than mana is set to its cost before the
 cast. A cost paid from health (PowerType -2, read as 4294967294) writes no `set_power`: a `SETUP:` assertion checks
 that the caster's health is above the cost instead, since the server refuses the cast at health equal to or below it
@@ -57,10 +67,29 @@ A rank whose
 record names a `CasterAuraSpell` gets that aura as a one-stack fixture (`set_aura`) right before the cast: without it
 the server refuses the cast with `SPELL_FAILED_CASTER_AURASTATE` (22, `Spell.cpp:5930`). Templar: Oath Chain 704576
 for Righteous Upheaval, Blade of Faith, Righteous Tempest and Reckoning; Recently Parried or Dodged 681170, a dummy
-aura, for Sacred Swing. Two diagnostic measurements ride along without an `Expectation`: `<rank> cast_failure` and
-`<rank> aura_present`.
+aura, for Sacred Swing. A class file's `cast_auras` (`{spell, auras, reason}`) sets additional precondition auras on
+the caster right before each cast in both value and hit scenarios; each element of `auras` is either a positive spell
+id (1 stack) or a `[spell, stacks]` pair for stack-counted backing resources (ADR 1319). Two diagnostic measurements
+ride along without an `Expectation`: `<rank> cast_failure` and `<rank> aura_present`.
 The remaining aura duration is read in the cast step's own tick: measured 12 to 15 ms below the record on instants.
 `cooldown_ms` is the remaining cooldown, measured 6 ms below the record right after the cast.
+A rank with `SPELL_ATTR0_COOLDOWN_ON_EVENT` (0x02000000) that applies an aura to the caster holds a placeholder
+cooldown while that aura is up; the engine starts the real cooldown when the aura is removed (`Aura::_UnapplyForTarget`
+calls `Player::SendCooldownEvent`). Its `cooldown_ms` is read last, after a `cancel_aura` of the rank on the caster
+(Ranger Elude 801345; ADR 1346). The category flag `SPELL_CATEGORY_FLAG_COOLDOWN_STARTS_ON_EVENT` is not read.
+A hostile missile (`Speed` > 0) cast from a ranged distance is waited for before the aura reads (`missile travel`,
+ADR 0680). At the 3 yd melee distance it is waited for only when the class file sets
+`"missile_wait_at_melee_distance": true`: the engine still delays the hit by `floor(max(dist, 5) / Speed x 1000)` ms
+(`Spell.cpp` `AddUnitTarget`), so Ranger Crippling Shot 804725 (Speed 55) waits 591 ms (ADR 1345).
+A persistent area aura (`SPELL_EFFECT_PERSISTENT_AREA_AURA` 27) cast with `Speed` 0 has no missile to wait for: the
+dynamic object applies its aura on the aura's first update in a later map update (`m_updateTargetMapInterval`
+starts at 0, then refreshes every `UPDATE_TARGET_MAP_INTERVAL` 500 ms, `SpellAuras.cpp`), after the reads that follow
+the cast. A `value_reagents` entry may then set `"settle_ms"` (whole ms
+in [0, 5000], default 0 = no step), which adds a `wait` labelled `area aura settle` after the cast (and any cast time
+or missile wait) and before the `cast_failure` and aura reads; the duration judge counts that wait in its elapsed
+window. The key is refused on a rank without effect 27, with `Speed` > 0, or without a generated cast (ADR 1433).
+Reaper: Harvesting Grounds 705413 (`TARGET_DEST_DYNOBJ_ENEMY`) takes
+`{"spell": 705413, "destination_unit": "dummy", "settle_ms": 1000}`, so the aura is read on the dummy inside the ground.
 A rank whose record names a `TargetAuraState` gets a health fixture on its hostile target before the cast
 (`required_target_health_steps`, `values.py`): `AURA_STATE_HEALTHLESS_35_PERCENT` (13) sets the target to 30% of its
 max health, strictly below the 35% gate and above any lower-threshold check that might also apply, then waits 1000
@@ -75,7 +104,8 @@ Necromancer: Glacial Impact 704355 (frozen), Death's Due 808016 (below 20%).
 A value that cannot be compared is never dropped; its `rule` starts with a stable prefix:
 `unreadable: <entry>` for a part the reader could not evaluate (the scenario measures the spell's first active effect
 beside it, which is not the token's own effect),
-`unreadable: ManaCostPercentage ...` or `unreadable: ManaCostPerlevel ...` for a cost the DBC alone does not give,
+`unreadable: ManaCostPercentage ...` (when `base_mana_power_cost` is not enabled, or when `PowerType` has no recorded base power: neither mana nor `POWER_HEALTH` with `base_health`) or
+`unreadable: ManaCostPerlevel ...` for a cost the DBC alone does not give,
 `generic: tooltip has no $ token to check (prose-only effect; see README "Tooltip reading")` for an empty readout
 (an `unreadable: tooltip without value` row before this item; never a number either way, so classified `unmodelled`
 rather than left for the reader to keep re-investigating),

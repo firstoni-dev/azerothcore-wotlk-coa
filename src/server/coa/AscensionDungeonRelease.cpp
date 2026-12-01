@@ -35,7 +35,7 @@ struct RaidReleaseHold : DataMap::Base
 
 bool InRaidFight(Map* map)
 {
-    if (!map->IsRaid())
+    if (!map->IsRaid() || map->IsScriptedPrivateInstance())
         return false;
     InstanceMap* instanceMap = map->ToInstanceMap();
     InstanceScript* instance = instanceMap ? instanceMap->GetInstanceScript() : nullptr;
@@ -182,7 +182,8 @@ public:
 
     void OnPlayerReleasedGhost(Player* player) override
     {
-        if (player->GetMap()->IsDungeon())
+        Map* map = player->GetMap();
+        if (map->IsDungeon() && !map->IsScriptedPrivateInstance())
             player->CustomData.GetDefault<PendingDungeonRelease>(PENDING_DUNGEON_RELEASE);
     }
 
@@ -191,8 +192,9 @@ public:
         if (!player->CustomData.Erase(PENDING_DUNGEON_RELEASE))
             return true;
 
-        if (player->IsAlive() || !player->GetMap()->IsDungeon() || !player->m_InstanceValid
-            || InRaidFight(player->GetMap()))
+        Map* map = player->GetMap();
+        if (player->IsAlive() || !map->IsDungeon() || map->IsScriptedPrivateInstance() || !player->m_InstanceValid
+            || InRaidFight(map))
             return true;
 
         Position start;
@@ -292,8 +294,25 @@ void CoAAddDungeonReleaseCheckpoint(uint32 mapId, uint32 bossId, Position const&
     g_checkpoints[mapId].push_back({ bossId, position });
 }
 
+class ascension_dungeon_last_player : public PlayerScript
+{
+public:
+    ascension_dungeon_last_player() : PlayerScript("ascension_dungeon_last_player", { PLAYERHOOK_ON_UPDATE }) { }
+
+    void OnPlayerUpdate(Player* player, uint32) override
+    {
+        if (player->m_InstanceValid || player->GetGroup())
+            return;
+
+        Map* map = player->FindMap();
+        if (map && map->IsDungeon() && !map->IsRaid() && map->GetPlayersCountExceptGMs() == 1)
+            player->m_InstanceValid = true;
+    }
+};
+
 void AddSC_AscensionDungeonRelease()
 {
     new ascension_dungeon_release_player();
     new ascension_dungeon_release_map();
+    new ascension_dungeon_last_player();
 }

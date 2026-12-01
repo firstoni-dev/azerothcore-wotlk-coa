@@ -282,6 +282,69 @@ class WeaponSetRelearnWriterTest(unittest.TestCase):
             self.assertEqual((writer.entries, list(Path(folder).rglob('*'))), ([], []))
 
 
+class EntryWeaponSetTest(unittest.TestCase):
+    DARK_PENANCE_AGILITY = 5
+    BLACK_KNIGHT_AURA = 10
+
+    def setUp(self):
+        self.witch_hunter = load_class_file(WITCH_HUNTER_CLASS_ID)
+
+    def generated(self, entry):
+        from conformance import ManifestWriter, add_behaviour
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'scenarios').mkdir()
+            writer = ManifestWriter(self.witch_hunter, Path(folder))
+            add_behaviour(writer, entry)
+            return json.loads((Path(folder) / writer.entries[0]['file']).read_text(encoding='utf-8'))
+
+    def generated_all(self, entry):
+        from conformance import ManifestWriter, add_behaviour
+        with tempfile.TemporaryDirectory() as folder:
+            (Path(folder) / 'scenarios').mkdir()
+            writer = ManifestWriter(self.witch_hunter, Path(folder))
+            add_behaviour(writer, entry)
+            return [json.loads((Path(folder) / item['file']).read_text(encoding='utf-8')) for item in writer.entries]
+
+    def test_an_entry_weapon_set_replaces_the_spell_set(self):
+        black_knight_spell = spec_spell(self.witch_hunter, BLACK_KNIGHT)
+        self.assertEqual(for_entry(self.witch_hunter, black_knight_spell)['weapon_set'], BLACK_KNIGHT)
+        chosen = for_entry(self.witch_hunter, black_knight_spell, INQUISITION)
+        self.assertEqual(chosen['weapon_set'], INQUISITION)
+        self.assertEqual(equips(base_steps(chosen)), [(SCIMITAR, 15), (SCIMITAR, 16)])
+
+    def test_an_unknown_entry_weapon_set_or_one_without_sets_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "weapon_set 'Shieldbearer' is not a set of weapon_sets"):
+            for_entry(self.witch_hunter, NOCTIS_BLADE, 'Shieldbearer')
+        with self.assertRaisesRegex(ValueError, 'is not a set of weapon_sets'):
+            for_entry(load_fixture_class_file(TEMPLAR_CLASS_ID), NOCTIS_BLADE, INQUISITION)
+
+    @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
+    def test_a_generated_entry_wears_its_weapon_set_and_says_so(self):
+        entry = self.witch_hunter['behaviours'][self.DARK_PENANCE_AGILITY]
+        self.assertEqual(self.witch_hunter['spell_weapon_sets'][str(entry['spell'])], BLACK_KNIGHT)
+        plain = self.generated(entry)
+        chosen = self.generated({**entry, 'weapon_set': INQUISITION})
+        self.assertEqual(equips(plain['steps']), [(ZWEIHANDER, 15)])
+        self.assertEqual(equips(chosen['steps']), [(SCIMITAR, 15), (SCIMITAR, 16)])
+        self.assertEqual(entry['kind'], 'metric_delta')
+        self.assertNotIn('weapon_set override', plain['contract'])
+        self.assertNotIn('weapon_set field', chosen['contract'])
+        self.assertIn(f' Per-entry weapon_set override equips {INQUISITION}.', chosen['contract'])
+
+    @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
+    def test_the_expiry_scenario_of_a_weapon_set_entry_says_so_too(self):
+        entry = self.witch_hunter['behaviours'][self.BLACK_KNIGHT_AURA]
+        self.assertEqual(entry['kind'], 'cast_applies_aura')
+        plain = self.generated_all(entry)
+        chosen = self.generated_all({**entry, 'weapon_set': INQUISITION})
+        self.assertEqual(len(chosen), 2)
+        self.assertNotIn('weapon_set field', plain[1]['contract'])
+        for scenario in chosen:
+            self.assertTrue(scenario['contract'].endswith(f'The entry starts from the {INQUISITION} weapon set (its '
+                                                          f'weapon_set field), not its spell\'s set.'))
+        self.assertEqual(equips(chosen[1]['steps']), [(SCIMITAR, 15), (SCIMITAR, 16)])
+
+
 class WeaponSetCheckTest(unittest.TestCase):
     def setUp(self):
         self.witch_hunter = load_class_file(WITCH_HUNTER_CLASS_ID)
@@ -336,16 +399,25 @@ class WeaponSetDataTest(unittest.TestCase):
         tab_of = {fields[field]: fields['Tab']
                   for _, fields in table_rows(dbc, 'CharacterAdvancement', ['ClassType', 'Tab'] + rank_fields)
                   if fields['ClassType'] in types for field in rank_fields if fields[field]}
+        extra_ids = [entry['spell'] for entry in self.witch_hunter.get('extra_spells', [])]
+        extra_ranks = set()
         expected = {}
         for class_spell in class_spells(DBC_DIR, WITCH_HUNTER_CLASS_ID, HEADER, self.witch_hunter['level'],
-                                        self.witch_hunter.get('extra_spells', [])):
+                                        extra_ids):
             tab = next((tab_of[rank] for rank in class_spell.ranks if rank in tab_of), None)
             if tab in TAB_WEAPON_SETS:
                 for rank in class_spell.ranks:
                     expected[str(rank)] = armed_for(
                         {**self.witch_hunter, 'spell_weapon_sets': {str(rank): TAB_WEAPON_SETS[tab]}},
                         self.records, rank)['weapon_set']
-        self.assertEqual(self.witch_hunter['spell_weapon_sets'], expected)
+            elif class_spell.spell_id in extra_ids:
+                extra_ranks.update(str(rank) for rank in class_spell.ranks)
+        actual = self.witch_hunter['spell_weapon_sets']
+        self.assertEqual({spell: name for spell, name in actual.items() if spell not in extra_ranks}, expected)
+        for spell in sorted(extra_ranks):
+            with self.subTest(extra_spell=spell):
+                self.assertIn(spell, actual)
+                self.assertEqual(armed_for(self.witch_hunter, self.records, int(spell))['weapon_set'], actual[spell])
 
     def test_two_handed_and_ranged_spells_take_their_sets_from_the_dbc(self):
         for spell_id in (NOCTIS_BLADE, GRASP_OF_THE_UNDYING_LEECH, WIDE_SWINGS, GRASP_OF_THE_UNDYING):

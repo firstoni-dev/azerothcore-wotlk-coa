@@ -33,6 +33,8 @@ LOCAL_HOSTS = {'127.0.0.1', 'localhost', '::1'}
 HOURS_PER_DAY = 24
 NATIVE_QUEST_LOG_SIZE = 25
 MAX_QUEST_LOG_SIZE = 64
+DUNGEON_DIFFICULTY_PERCENT = (5, 1100)
+DUNGEON_DIFFICULTY_FIELDS = {'health', 'physical_damage', 'magic_damage'}
 MINUTES_PER_HOUR = 60
 MINUTES_PER_DAY = HOURS_PER_DAY * MINUTES_PER_HOUR
 TIMELINE_METRICS = {'timeline_count', 'timeline_first_ms', 'timeline_interval_min_ms', 'timeline_interval_max_ms',
@@ -46,7 +48,7 @@ ENCOUNTER_STATES = {'NOT_STARTED', 'IN_PROGRESS', 'FAIL', 'DONE', 'SPECIAL'}
 MAX_ENCOUNTER_RADIUS = 200
 MAX_NEAREST_CREATURE_RADIUS = 200
 RAID_ROLES = {'tank', 'healer', 'melee', 'ranged'}
-SYSTEM_MAIL_KINDS = {'postmaster', 'reward', 'server'}
+SYSTEM_MAIL_KINDS = {'postmaster', 'reward', 'recovery', 'refund', 'server', 'self'}
 RAID_ROLE_FIELDS = {'rotation', 'heal_spell', 'taunt_spell', 'rotation_assist'}
 SPAWN_PLACEMENT_METRICS = {'spawn_placement', 'spawn_ground_gap', 'spawn_submerged', 'spawn_display_state',
                             'spawn_stand_state', 'spawn_clearance', 'spawn_headroom', 'spawn_distance'}
@@ -64,7 +66,17 @@ CHAT_LOG_FLAGS = ('chat_has_position', 'chat_has_group', 'chat_has_guild', 'chat
 MAX_SPELL_MOD_OP = 31
 MIN_MUTANT_PERCENT = -100
 MAX_MUTANT_PERCENT = 10000
-METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | {
+ECONOMY_EVENTS = {
+    'vanity_store_buy', 'vanity_collect', 'vendor_buy', 'vendor_sell', 'vendor_buyback', 'bazaar_rotation_buy',
+    'heirloom_token_buy', 'cache_open', 'ah_list', 'ah_cancel', 'ah_bid', 'ah_buyout', 'ah_sold', 'ah_expired', 'trade',
+    'mail_send', 'mail_take', 'system_mail', 'tokens_earned', 'tokens_spent', 'item_destroy', 'highrisk_drop',
+    'highrisk_claim', 'reward', 'store_buy',
+}
+SPELL_DAMAGE_METRICS = {'spell_damage_count', 'spell_damage_total', 'spell_damage_min', 'spell_damage_max'}
+SPELL_HEAL_METRICS = {'spell_heal_count', 'spell_heal_total', 'spell_heal_min', 'spell_heal_max',
+                      'spell_effective_heal_total'}
+SPELL_EXTREMUM_METRICS = {'spell_damage_min', 'spell_damage_max', 'spell_heal_min', 'spell_heal_max'}
+METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | SPELL_DAMAGE_METRICS | SPELL_HEAL_METRICS | {
     'spell_power_cost', 'position_o', 'avoidance_samples', 'spell_effect_kind', 'spell_effect_misc', 'movie_exists',
     'item_random_property', 'item_suffix_factor', 'item_enchantment', 'item_guid', 'item_soulbound', 'item_duration',
     'vanity_owned',
@@ -72,7 +84,7 @@ METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | {
     'sent_mana_regen', 'sent_mana_regen_interrupted',
     'moving', 'spline_remaining_ms', 'spline_speed', 'water_walk', 'in_water', 'terrain_in_water', 'ground_height',
     'forced_forward', 'distance_2d',
-    'point_distance_2d', 'cast_remaining_ms', 'cast_pushback_ms',
+    'point_distance_2d', 'point_line_of_sight', 'cast_remaining_ms', 'cast_pushback_ms',
     'melee_damage_count', 'melee_damage_total',
     'pet_power', 'pet_max_power', 'spell_energize_count', 'spell_energize_total',
     'xp', 'next_level_xp', 'skill_value', 'skill_maximum', 'lfg_dungeon_disabled', 'lfg_lock_status', 'lfg_state',
@@ -82,7 +94,7 @@ METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | {
     'battleground_team', 'battleground_status', 'team', 'name_query_race',
     'map_difficulty', 'nearby_creature_template', 'nearby_creature_max_health', 'nearby_creature_health_pct',
     'nearby_creature_sent_spellclick', 'nearby_creature_sent_gossip', 'nearby_creature_can_attack', 'nearby_creature_mount_display',
-    'nearby_creature_display', 'nearby_creature_scale', 'nearby_creature_aura_count', 'nearby_creature_at_client',
+    'nearby_creature_selectable', 'nearby_creature_display', 'nearby_creature_scale', 'nearby_creature_aura_count', 'nearby_creature_at_client',
     'spawn_respawn_remaining',
     'spawn_placement', 'spawn_ground_gap', 'spawn_submerged', 'spawn_display_state', 'spawn_stand_state',
     'spawn_clearance', 'spawn_headroom', 'spawn_distance', 'point_placement', 'point_ground_gap',
@@ -99,18 +111,21 @@ METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | {
     'creature_query_rank', 'creature_query_quest_item', 'quest_level', 'quest_xp',
     'quest_log_sent_level', 'quest_log_sent_level_count', 'quest_log_sent_xp', 'quest_offer_sent_xp', 'quest_query_scaled', 'quest_query_reward_choice',
     'quest_query_text_contains',
-    'health', 'health_pct', 'max_health', 'creature_type', 'respawn_remaining', 'power', 'max_power', 'alive', 'combat', 'can_attack', 'victim', 'has_redirects', 'casting', 'level',
+    'health', 'health_pct', 'max_health', 'creature_type', 'respawn_remaining', 'power', 'max_power', 'alive', 'combat', 'can_attack', 'reaction_to', 'victim', 'has_redirects', 'casting', 'level',
     'aura', 'aura_stacks', 'aura_charges', 'aura_duration_ms', 'aura_amount', 'aura_positive', 'aura_visible',
     'carried_aura_count', 'applied_aura_count',
-    'knows_spell', 'spell_rank', 'first_rank_spell', 'spell_active', 'has_talent', 'talent_points', 'active_talent_spec', 'cooldown_ms', 'spell_cooldown_packet_ms', 'sent_aura_amount', 'item_loot_releases',
+    'knows_spell', 'spell_rank', 'first_rank_spell', 'spell_active', 'has_talent', 'talent_points', 'active_talent_spec', 'cooldown_ms', 'spell_cooldown_packet_ms', 'spell_cooldown_modify_count', 'sent_aura_amount',
+    'item_loot_releases',
     'global_cooldown_ms', 'spell_charges',
     'action_button', 'action_button_packed', 'persisted_action_button', 'item_count', 'carried_item_count',
     'carried_pool_item_count', 'carried_variant_item_count', 'carried_statless_armor_count',
     'client_knows_spell', 'client_spellbook_copies', 'client_cooldown_ready', 'client_cooldown_clears',
     'client_cooldown_blocked_casts', 'initial_spells_at', 'learned_spell_at',
+    'skill_line_ability', 'skill_line_ability_at', 'skill_line_after_initial', 'skill_line_after_learned',
     'pool_variant_count', 'pool_retired_item_count', 'pool_row_count', 'pool_item_present',
     'cache_token_count', 'cache_token_stage', 'cache_token_present',
     'free_inventory_slots', 'mail_count', 'mail_item_count', 'mail_has_item', 'chat_log_rows', 'chat_log_dropped',
+    'economy_log_rows', 'economy_log_queued',
     'account_character_count', 'account_other_item_count', 'account_other_bank_item_count',
     'account_other_mail_count', 'account_other_foreign_mail_count', 'account_other_at_login_flag',
     'mail_pool_item_count', 'notifications', 'notification_contains',
@@ -139,6 +154,7 @@ METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | {
     'owned_creature_spell_hit_chance', 'owned_creature_attackable', 'owned_creature_sent_faction', 'owned_creature_victim',
     'owned_creature_distance_2d', 'owned_creature_combat_reach', 'owned_creature_position_x',
     'owned_creature_position_y', 'owned_creature_position_z',
+    'owned_creature_copy_x', 'owned_creature_copy_y',
     'charm_entry', 'charm_distance', 'charm_aura_stacks', 'controls_self', 'charmed', 'viewpoint_entry', 'seer_entry', 'private_instance',
     'dynamic_object', 'dynamic_object_count', 'dynamic_object_duration_ms', 'dynamic_object_height',
     'dynamic_object_radius', 'dynamic_object_size', 'gossip_options', 'gossip_option_text',
@@ -152,7 +168,7 @@ METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | {
     'spellbook_superseded_packets', 'spellbook_superseded_for', 'spellbook_loud_supersedes_for',
     'client_chat_lines_for', 'client_removals_keeping_buttons_for', 'client_placing_learns_for',
     'client_placing_supersedes_for', 'client_spell_rank_for', 'client_spell_caster_aura_for',
-    'client_spell_row_restored', 'client_spell_row_contains', 'client_spell_row_u32',
+    'client_spell_row_restored',
     'spellbook_client_notable', 'spellbook_notify_id_mismatches',
     'spellbook_cues_in_last_buy', 'spellbook_last_buy_cued',
     'spellbook_silent_buys', 'spellbook_multi_announced_buys',
@@ -167,21 +183,23 @@ METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | {
     'nearby_creature_count', 'nearest_creature_distance', 'nearby_creature_orientation', 'nearby_creature_facing_offset', 'nearby_creature_height',
     'map_creature_count',
     'map_creatures_below_floor',
-    'nearby_gameobject_at_client',
+    'nearby_gameobject_at_client', 'nearby_gameobject_client_activate',
     'voidportal_group',
     'carried_money', 'equipped_durability',
     'channel_object_entry',
     'quest_rewarded', 'has_achievement', 'has_title', 'spell_damage_taken', 'melee_damage_taken', 'spell_healing_taken',
-    'spell_hit_bonus_taken', 'rooted', 'stunned', 'school_prohibited', 'spell_cast_count', 'spell_go_count',
+    'spell_hit_bonus_taken', 'rooted', 'stunned', 'distracted', 'school_prohibited', 'spell_cast_count',
+    'spell_go_count',
     'cast_failure', 'guid_counter', 'game_time_ms',
     'stealth_detection', 'can_detect',
     'quest_status', 'quest_takeable', 'quest_objective_count', 'dialog_status',
-    'quest_log_slot', 'quest_log_client_slot', 'quest_log_client_count', 'quest_log_has_room',
+    'quest_log_slot', 'quest_log_client_slot', 'quest_log_client_count', 'quest_log_has_room', 'quest_poi_count',
+    'quest_log_sent_slot_at_extended_state',
     'ball_offer_count', 'ball_offers_quest',
     'ball_carried_count', 'ball_carried_quest', 'ball_turn_in_count', 'ball_turn_in_quest',
     'gossip_text',
     'stat', 'stat_exact', 'attack_power', 'ranged_attack_power', 'armor', 'item_armor_by_subclass',
-    'has_aura_state', 'weapon_damage_min',
+    'has_aura_state', 'weapon_damage_min', 'weapon_damage_max',
     'resistance',
     'attack_timer_ms',
     'attack_time_ms', 'pet_attack_time_ms', 'run_speed_rate', 'flight_speed_rate', 'display_id', 'target_entry', 'mount_display_id',
@@ -189,7 +207,7 @@ METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | {
     'vehicle_base_entry', 'can_fly',
     'aura_amplitude_ms', 'melee_crit_chance', 'melee_crit_chance_refreshed', 'dodge_chance', 'parry_chance',
     'expertise', 'combat_rating',
-    'spell_modifier', 'spell_cast_time_ms', 'client_cast_time_ms', 'client_attributes', 'client_spell_targets', 'spell_max_range', 'spell_ignores_los', 'spell_max_stacks', 'spell_healing_done',
+    'spell_modifier', 'spell_cast_time_ms', 'client_cast_time_ms', 'client_attributes', 'client_spell_targets', 'spell_start_unit_target', 'spell_max_range', 'spell_ignores_los', 'spell_max_stacks', 'spell_healing_done',
     'spell_duration_ms',
     'aura_crit_chance', 'aura_script_value', 'melee_hit_chance', 'spell_hit_chance', 'spell_power',
     'spell_done_crit_chance', 'spell_taken_crit_chance', 'spell_done_crit_chance_scripted', 'ranged_taken_crit_chance',
@@ -201,10 +219,11 @@ METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | {
     'block_chance', 'block_value', 'critical_block_chance', 'spell_critical_damage', 'armor_reduced_damage',
     'aoe_damage_taken', 'reputation', 'reputation_gain', 'spell_immune', 'spell_effect_immune', 'melee_attack_count',
     'melee_attacks_taken', 'melee_missed_taken', 'melee_attack_taken_last_ms',
-    'spell_damage_count', 'spell_damage_total', 'spell_log_count', 'spell_absorb_total', 'spell_resist_total',
+    'melee_blocks_taken_count', 'melee_blocks_taken_total',
+    'spell_log_count', 'spell_absorb_total', 'spell_resist_total',
     'spell_damage_with_resist_total',
     'spell_resist_chance', 'spell_uses_armor',
-    'spell_heal_count', 'spell_heal_total', 'spell_effective_heal_total', 'spell_heal_absorb_total',
+    'spell_heal_absorb_total',
     'equipped_item', 'visible_item',
     'pet_aura_amount', 'pet_aura_amplitude_ms', 'pet_max_health', 'pet_stat', 'pet_health', 'pet_attack_power',
     'pet_melee_swings', 'pet_melee_crits', 'pet_melee_glancing', 'pet_melee_plain_count', 'pet_melee_plain_damage',
@@ -214,7 +233,8 @@ METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | {
     'owned_creature_heal_count', 'owned_creature_heal_total', 'owned_creature_effective_heal_total',
     'pet_run_speed_rate',
     'distance', 'spawn_active', 'spawn_display', 'threat', 'threat_per_damage',
-    'spell_proc_count', 'spell_proc_chance', 'aura_proc_rate', 'temporary_spell_replacement',
+    'spell_proc_count', 'spell_proc_chance', 'spell_proc_cooldown_ms', 'aura_proc_rate',
+    'temporary_spell_replacement',
     'aura_apply_count',
     'spell_family_flags',
     'creature_loot_quality_rate', 'creature_loot_item_rate', 'fishing_loot_item_rate', 'item_loot_item_rate', 'gameobject_loot_item_rate', 'equipped_gear_loot_rate', 'forced_loot_count',
@@ -222,28 +242,29 @@ METRICS = TIMELINE_METRICS | EVENT_TIME_METRICS | {
     'server_packet_float', 'server_packet_contains',
     'known_entry_rank',
     'pet_autocast_enabled', 'pet_react_state', 'pet_free_talent_points', 'pet_player_react_state', 'combo_points', 'game_mode_mask', 'owned_creature_spell_proc_count',
-    'owned_creature_spell_cast_count',
+    'owned_creature_spell_cast_count', 'owned_creature_total_cast_count',
     'player_class', 'cached_class', 'at_login_flag', 'wildcard_starter_spells_known', 'action_bar_unknown_spells',
     'wildcard_spells_known', 'wildcard_cards_pending', 'wildcard_cards_collected', 'wildcard_roll_cards_set',
     'wildcard_roll_cards_used', 'wildcard_bonus_pack_progress',
     'healing_power', 'swim_speed_rate', 'skill_bonus',
     'combat_rating_bonus',
     'creature_cast_result',
+    'melee_misses_dealt', 'melee_dodges_dealt', 'melee_parries_dealt',
 }
 MELEE_OUTCOME_METRICS = {'melee_damage_count', 'melee_damage_total'}
 MAX_VICTIM_STATE = 8
-SPELL_DAMAGE_METRICS = {'spell_damage_count', 'spell_damage_total'}
-PLAYER_STAT_METRICS = {
+PLAYER_STAT_METRICS = SPELL_DAMAGE_METRICS | SPELL_HEAL_METRICS | {
     'mana_regen', 'mana_regen_interrupted', 'resting', 'track_creature_type', 'free_for_all_pvp',
     'sent_mana_regen', 'sent_mana_regen_interrupted',
     'spell_go_count',
     'global_cooldown_ms',
     'melee_damage_count',
     'melee_damage_total',
+    'melee_misses_dealt', 'melee_dodges_dealt', 'melee_parries_dealt',
     'pet_power', 'pet_max_power', 'spell_energize_count', 'spell_energize_total',
     'melee_crit_chance', 'melee_crit_chance_refreshed', 'dodge_chance', 'parry_chance', 'expertise',
     'combat_rating', 'combat_rating_bonus',
-    'spell_modifier', 'spell_cast_time_ms', 'client_cast_time_ms', 'client_attributes', 'client_spell_targets', 'spell_max_range', 'spell_ignores_los', 'spell_max_stacks', 'spell_healing_done',
+    'spell_modifier', 'spell_cast_time_ms', 'client_cast_time_ms', 'client_attributes', 'client_spell_targets', 'spell_start_unit_target', 'spell_max_range', 'spell_ignores_los', 'spell_max_stacks', 'spell_healing_done',
     'spell_duration_ms',
     'spell_family_flags',
     'melee_hit_chance', 'spell_power', 'healing_power', 'spell_done_crit_chance',
@@ -256,10 +277,11 @@ PLAYER_STAT_METRICS = {
     'block_chance', 'block_value', 'critical_block_chance', 'spell_critical_damage', 'armor_reduced_damage',
     'aoe_damage_taken', 'reputation', 'reputation_gain', 'melee_attack_count',
     'melee_attacks_taken', 'melee_missed_taken', 'melee_attack_taken_last_ms',
-    'spell_damage_count', 'spell_damage_total', 'spell_log_count', 'spell_absorb_total', 'spell_resist_total',
+    'melee_blocks_taken_count', 'melee_blocks_taken_total',
+    'spell_log_count', 'spell_absorb_total', 'spell_resist_total',
     'spell_damage_with_resist_total',
     'spell_resist_chance', 'spell_uses_armor',
-    'spell_heal_count', 'spell_heal_total', 'spell_effective_heal_total', 'spell_heal_absorb_total',
+    'spell_heal_absorb_total',
     'equipped_item', 'visible_item',
     'pet_aura_amount', 'pet_aura_amplitude_ms', 'pet_aura_duration_ms', 'pet_max_health', 'pet_stat', 'pet_health',
     'pet_attack_power',
@@ -275,7 +297,7 @@ METRIC_FIELDS = {'actor', 'metric', 'spell', 'power', 'field', 'mask', 'caster',
                  'rating', 'op', 'subclass', 'part',
                  'base', 'key', 'index', 'pet', 'critical', 'target_pet', 'periodic', 'name', 'text',
                  'min_distance', 'owner_display', 'creator_only', 'caster_entry', 'ranged_weapon_subclass',
-                 'sheath_state', 'skill', 'amount', 'healing',
+                 'sheath_state', 'skill', 'amount', 'healing', 'absorb',
                  'cache', 'table', 'exclude', 'dungeon', 'source', 'opcode', 'from', 'slot', 'achievement', 'title',
                  'type_mask', 'hit_mask', 'spell_type_mask', 'items',
                  'phase_mask', 'trigger_spell', 'trials', 'incoming', 'heal', 'quality', 'heroic',
@@ -284,14 +306,20 @@ METRIC_FIELDS = {'actor', 'metric', 'spell', 'power', 'field', 'mask', 'caster',
                  'min_level', 'max_level', 'min_home_distance', 'spawn', 'entries', 'dead', 'radius',
                  'chat_type', 'chat_text', 'chat_target', 'chat_channel', 'chat_subject', 'chat_emote', 'chat_name',
                  'chat_target_name', *CHAT_LOG_FLAGS,
+                 'economy_event',
+                 'economy_save', 'economy_count', 'economy_gold', 'economy_tokens', 'economy_cost_item',
+                 'economy_cost_count', 'economy_source', 'economy_min_tokens', 'economy_other', 'economy_other_account',
+                 'economy_item_of',
                   'guid', 'spawn_type', 'tolerance', 'map', 'z', 'glancing', 'blocked', 'resisted', 'victim_state',
-                  'school_mask', 'rolls', 'stacks', 'target_entry', 'owned_entry'} \
+                  'school_mask', 'rolls', 'stacks', 'target_entry', 'owned_entry', 'triggered', 'cumulative',
+                  'block_kind'} \
     | TIMELINE_FIELDS | EVENT_TIME_FIELDS
 ACTIONS = {
     'stop_attack': ({'actor'}, {'actor'}),
     'set_moving': ({'actor', 'enabled'}, {'actor', 'enabled', 'flag', 'unit_state'}),
     'relocate': ({'actor'}, {'actor', 'dx', 'dy', 'dz', 'around_owner', 'around_entry', 'radius', 'edge_offset',
                              'bearing'}),
+    'relocate_to_creature': ({'actor', 'entry'}, {'actor', 'entry', 'radius'}),
     'fall': ({'actor', 'height'}, {'actor', 'height'}),
     'level_scaling_packet': ({'actor', 'value'}, {'actor', 'value'}),
     'client_packet': ({'actor', 'opcode'},
@@ -331,7 +359,12 @@ ACTIONS = {
                                   'allowed_refusal', 'destination_unit', 'triggered'}),
     'cast_until_aura': ({'actor', 'spell', 'aura', 'every_ms', 'max_casts'},
                         {'actor', 'spell', 'target', 'aura', 'every_ms', 'max_casts', 'cast_power', 'power',
-                         'reset_cooldown'}),
+                         'reset_cooldown', 'stop_target'}),
+    'cast_until_owned_creature': ({'actor', 'spell', 'entry', 'every_ms', 'max_casts'},
+                                  {'actor', 'spell', 'target', 'entry', 'every_ms', 'max_casts', 'cast_power', 'power',
+                                   'reset_cooldown'}),
+    'attack_until_swings': ({'actor', 'target', 'swings', 'timeout_ms'},
+                            {'actor', 'target', 'swings', 'timeout_ms', 'hand'}),
     'creature_attack': ({'actor'}, {'actor', 'target', 'stop'}),
     'cast_no_target': ({'actor', 'spell'}, {'actor', 'spell'}),
     'attack': ({'actor', 'target'}, {'actor', 'target', 'pet'}),
@@ -359,6 +392,8 @@ ACTIONS = {
     'binder_activate': ({'actor'}, {'actor', 'target', 'owner', 'entry'}),
     'destroy_item': ({'actor', 'item'}, {'actor', 'item'}),
     'forget_vanity': ({'actor', 'item'}, {'actor', 'item'}),
+    'economy_log_cleanup': ({'actor', 'days_ahead'}, {'actor', 'days_ahead', 'background'}),
+    'economy_log_keep_days': ({'actor', 'days'}, {'actor', 'days'}),
     'system_mail': ({'actor', 'item', 'kind'}, {'actor', 'item', 'kind'}),
     'start_challenge': ({'actor', 'challenge', 'level'}, {'actor', 'challenge', 'level'}),
     'stop_challenge': ({'actor', 'challenge'}, {'actor', 'challenge'}),
@@ -375,7 +410,7 @@ ACTIONS = {
     'add_at_login_flag': ({'actor', 'id'}, {'actor', 'id'}),
     'set_player_setting': ({'actor', 'source', 'index', 'value'}, {'actor', 'source', 'index', 'value'}),
     'set_phase': ({'actor'}, {'actor', 'value'}),
-    'use_nearby_gameobject': ({'actor', 'entry'}, {'actor', 'entry', 'owner'}),
+    'use_nearby_gameobject': ({'actor'}, {'actor', 'entry', 'entries', 'owner'}),
     'voidportal': ({'actor', 'op'}, {'actor', 'op', 'group', 'spawn', 'success'}),
     'spell_click_nearby': ({'actor', 'entry'}, {'actor', 'entry'}),
     'attack_owned_creature': ({'actor', 'target', 'entry'}, {'actor', 'target', 'entry'}),
@@ -553,7 +588,7 @@ def validate_placement_metric(step, where, player_ids):
         require(step['actor'] in player_ids, f'{where}: point placement metric needs a player')
         number(step.get('map'), f'{where}.map', 0, 2**31 - 1, True)
         number(step.get('z'), f'{where}.z', -17000, 17000)
-    elif metric == 'spawn_distance':
+    elif metric in {'spawn_distance', 'point_line_of_sight'}:
         require('map' not in step, f'{where}: map only applies to point placement metrics')
         number(step.get('z'), f'{where}.z', -17000, 17000)
     else:
@@ -613,7 +648,9 @@ def validate(scenario, clock=REAL_CLOCK):
     keys(scenario, {'schema', 'name', 'players', 'steps'},
          {'schema', 'name', 'players', 'creatures', 'steps', 'timeout_ms', 'location', 'contract', 'hour',
           'creature_scaling', 'ptr_character_copy', 'ptr_character_copy_interruption', 'vanity_ownership',
-          'two_side', 'quest_log_size', 'chat_log', 'chat_log_max_pending', 'battleground_kill_xp'},
+          'two_side', 'quest_log_size', 'max_player_level', 'chat_log', 'chat_log_max_pending',
+          'battleground_kill_xp', 'battleground_rank_catch_up', 'battleground_class_tuning_follow_lift',
+          'battleground_stat_term_parity', 'economy_log', 'dungeon_difficulty'},
          'scenario')
     schema = scenario['schema']
     require(type(schema) is int and schema in MAX_PLAYERS, 'Unsupported scenario schema')
@@ -627,6 +664,16 @@ def validate(scenario, clock=REAL_CLOCK):
         require(scenario.get('chat_log') is True, 'chat_log_max_pending needs chat_log')
         number(scenario['chat_log_max_pending'], 'chat_log_max_pending', 1, 1000000, True)
     require(type(scenario.get('battleground_kill_xp', False)) is bool, 'battleground_kill_xp must be boolean')
+    if 'battleground_rank_catch_up' in scenario:
+        rank_catch_up = scenario['battleground_rank_catch_up']
+        keys(rank_catch_up, set(), {'raise_below_top', 'lower_above_top'}, 'battleground_rank_catch_up')
+        for name, value in rank_catch_up.items():
+            require(type(value) is bool, f'battleground_rank_catch_up.{name} must be boolean')
+    require(type(scenario.get('battleground_class_tuning_follow_lift', False)) is bool,
+            'battleground_class_tuning_follow_lift must be boolean')
+    require(type(scenario.get('battleground_stat_term_parity', False)) is bool,
+            'battleground_stat_term_parity must be boolean')
+    require(type(scenario.get('economy_log', False)) is bool, 'economy_log must be boolean')
     require(type(scenario.get('ptr_character_copy', False)) is bool, 'ptr_character_copy must be boolean')
     if 'ptr_character_copy_interruption' in scenario:
         require(scenario.get('ptr_character_copy') is True,
@@ -641,18 +688,36 @@ def validate(scenario, clock=REAL_CLOCK):
         require(isinstance(starter_items, list), 'vanity_ownership.starter_items must be a list')
         for item in starter_items:
             number(item, 'vanity_ownership.starter_items', 1, 2**32 - 1, True)
+    if 'dungeon_difficulty' in scenario:
+        difficulty = scenario['dungeon_difficulty']
+        keys(difficulty, {'heroic'}, {'heroic'}, 'dungeon_difficulty')
+        keys(difficulty['heroic'], set(), DUNGEON_DIFFICULTY_FIELDS | {'maps'}, 'dungeon_difficulty.heroic')
+        for name, value in difficulty['heroic'].items():
+            if name != 'maps':
+                number(value, f'dungeon_difficulty.heroic.{name}', *DUNGEON_DIFFICULTY_PERCENT)
+        maps = difficulty['heroic'].get('maps', {})
+        require(isinstance(maps, dict), 'dungeon_difficulty.heroic.maps: expected an object')
+        for map_id, overrides in maps.items():
+            where = f'dungeon_difficulty.heroic.maps.{map_id}'
+            require(map_id.isascii() and map_id.isdigit() and 0 < int(map_id) < 2**32,
+                    f'{where}: the key must be a map id')
+            keys(overrides, set(), DUNGEON_DIFFICULTY_FIELDS, where)
+            for name, value in overrides.items():
+                number(value, f'{where}.{name}', *DUNGEON_DIFFICULTY_PERCENT)
     if 'two_side' in scenario:
         two_side = scenario['two_side']
-        keys(two_side, set(), {'trade', 'mail', 'group'}, 'two_side')
+        keys(two_side, set(), {'trade', 'mail', 'group', 'auction'}, 'two_side')
         for name, value in two_side.items():
             require(type(value) is bool, f'two_side.{name} must be boolean')
     if 'quest_log_size' in scenario:
         number(scenario['quest_log_size'], 'quest_log_size', NATIVE_QUEST_LOG_SIZE, MAX_QUEST_LOG_SIZE, True)
+    if 'max_player_level' in scenario:
+        number(scenario['max_player_level'], 'max_player_level', 1, 255, True)
     players = scenario['players']
     creatures = scenario.get('creatures', [])
     require(isinstance(players, list) and 1 <= len(players) <= MAX_PLAYERS[schema],
             f'Expected 1..{MAX_PLAYERS[schema]} players')
-    require(isinstance(creatures, list) and len(creatures) <= 12, 'Expected at most twelve creatures')
+    require(isinstance(creatures, list) and len(creatures) <= 16, 'Expected at most sixteen creatures')
     player_ids = set()
     actor_ids = set()
     for player in players:
@@ -697,8 +762,8 @@ def validate(scenario, clock=REAL_CLOCK):
         validate_raid_role(player)
     for creature in creatures:
         keys(creature, {'id', 'owner', 'entry'},
-             {'id', 'owner', 'entry', 'distance', 'faction', 'level', 'health', 'reaction', 'spell_hit_bonus',
-              'melee_hit_bonus', 'stationary', 'min_level_armor'},
+             {'id', 'owner', 'entry', 'distance', 'dx', 'dy', 'faction', 'level', 'health', 'reaction',
+              'spell_hit_bonus', 'melee_hit_bonus', 'stationary', 'min_level_armor', 'face_caster'},
              'creature')
         identity = creature['id']
         require(isinstance(identity, str) and ACTOR_ID.fullmatch(identity), 'Invalid creature id')
@@ -708,10 +773,19 @@ def validate(scenario, clock=REAL_CLOCK):
         for key, default in (('entry', None), ('faction', 14), ('health', 100000)):
             number(creature.get(key, default), key, 1, 2**31 - 1, True)
         number(creature.get('level', 80), 'creature level', 1, 255, True)
-        number(creature.get('distance', 3), 'distance', 0, 100)
+        if 'dx' in creature or 'dy' in creature:
+            require('distance' not in creature, 'Creature cannot set both distance and dx/dy')
+            dx = creature.get('dx', 0)
+            dy = creature.get('dy', 0)
+            number(dx, 'dx', -100, 100)
+            number(dy, 'dy', -100, 100)
+            require(math.hypot(dx, dy) <= 100, 'Creature offset exceeds 100 yd')
+        else:
+            number(creature.get('distance', 3), 'distance', 0, 100)
         number(creature.get('reaction', 0), 'reaction', 0, 2, True)
         require(type(creature.get('stationary', False)) is bool, 'stationary must be boolean')
         require(type(creature.get('min_level_armor', False)) is bool, 'min_level_armor must be boolean')
+        require(type(creature.get('face_caster', False)) is bool, 'face_caster must be boolean')
         number(creature.get('spell_hit_bonus', 0), 'creature spell hit bonus', 0, 100)
         number(creature.get('melee_hit_bonus', 0), 'creature melee hit bonus', 0, 100)
     if 'location' in scenario:
@@ -774,6 +848,13 @@ def validate(scenario, clock=REAL_CLOCK):
         if action == 'addon_message':
             require(isinstance(step['prefix'], str) and step['prefix'].strip() and '\t' not in step['prefix']
                     and isinstance(step['text'], str), f'{where}: addon_message needs a prefix without tabs and text')
+        if action == 'economy_log_cleanup':
+            number(step['days_ahead'], f'{where}.days_ahead', 0, 3650, True)
+            require(type(step.get('background', False)) is bool, f'{where}: background must be boolean')
+        if action == 'economy_log_keep_days':
+            number(step['days'], f'{where}.days', 0, 3650, True)
+            require(scenario.get('economy_log') is True,
+                    f'{where}: economy_log_keep_days changes the whole worldserver and needs "economy_log": true')
         if action == 'system_mail':
             require(step['kind'] in SYSTEM_MAIL_KINDS,
                     f'{where}: system_mail kind must be one of {sorted(SYSTEM_MAIL_KINDS)}')
@@ -847,7 +928,8 @@ def validate(scenario, clock=REAL_CLOCK):
                 number(step[key], f'{where}.{key}', 1, 2**31 - 1, True)
         for key, maximum in (('rank', 4), ('effect', 2), ('slot', 22),('power', 6), ('choice', 5),
                              ('reward', 5), ('option', 2**32 - 1)):
-            if key in step and not (key == 'slot' and action == 'quest_abandon'):
+            if key in step and not (key == 'slot' and (action == 'quest_abandon' or step.get('metric')
+                                                        == 'quest_log_sent_slot_at_extended_state')):
                 number(step[key], f'{where}.{key}', 0, maximum, True)
         if 'stacks' in step:
             number(step['stacks'], f'{where}.stacks', 0, 255, True)
@@ -904,6 +986,8 @@ def validate(scenario, clock=REAL_CLOCK):
                     f'{where}: around fields need around_owner')
             for key in ('dx', 'dy', 'dz'):
                 number(step.get(key, 0), f'{where}.{key}', -20, 20)
+        if action == 'relocate_to_creature':
+            number(step.get('radius', 20), f'{where}.radius', 1, 60)
         if action == 'fall':
             require(step['actor'] in player_ids, f'{where}: fall needs a player')
             number(step['height'], f'{where}.height', 1, 60)
@@ -920,8 +1004,16 @@ def validate(scenario, clock=REAL_CLOCK):
             if 'owner' in step:
                 require(step['owner'] in player_ids, f'{where}: binder owner needs a player')
                 number(step['entry'], f'{where}.entry', 1, 2**32 - 1, True)
-        if action == 'use_nearby_gameobject' and 'owner' in step:
-            require(step['owner'] in player_ids, f'{where}: nearby gameobject owner needs a player')
+        if action == 'use_nearby_gameobject':
+            require(('entry' in step) != ('entries' in step), f'{where}: use_nearby_gameobject needs entry or entries')
+            if 'entries' in step:
+                require(type(step['entries']) is list and 0 < len(step['entries']) <= 50,
+                        f'{where}.entries must be a list of 1 to 50 entries')
+                for index, entry in enumerate(step['entries']):
+                    number(entry, f'{where}.entries[{index}]', 1, 2**32 - 1, True)
+                require(len(set(step['entries'])) == len(step['entries']), f'{where}.entries has a duplicate entry')
+            if 'owner' in step:
+                require(step['owner'] in player_ids, f'{where}: nearby gameobject owner needs a player')
         if action == 'voidportal':
             require(step['op'] in {'force', 'roll'}, f'{where}: unknown voidportal op')
             if step['op'] == 'force':
@@ -1006,6 +1098,27 @@ def validate(scenario, clock=REAL_CLOCK):
                 require('cast_power' in step, f'{where}: power selects the type of cast_power')
             if 'reset_cooldown' in step:
                 require(type(step['reset_cooldown']) is bool, f'{where}: reset_cooldown must be boolean')
+            if 'stop_target' in step:
+                require(step['stop_target'] in actor_ids, f'{where}: unknown stop_target')
+        if action == 'cast_until_owned_creature':
+            number(step['spell'], f'{where}.spell', 1, 2**32 - 1, True)
+            number(step['entry'], f'{where}.entry', 1, 2**31 - 1, True)
+            number(step['max_casts'], f'{where}.max_casts', 1, 200, True)
+            number(step['every_ms'], f'{where}.every_ms', 1, scenario.get('timeout_ms', 90000) // step['max_casts'],
+                   True)
+            if 'cast_power' in step:
+                number(step['cast_power'], f'{where}.cast_power', 0, 2**31 - 1, True)
+            if 'power' in step:
+                number(step['power'], f'{where}.power', 0, 6, True)
+                require('cast_power' in step, f'{where}: power selects the type of cast_power')
+            if 'reset_cooldown' in step:
+                require(type(step['reset_cooldown']) is bool, f'{where}: reset_cooldown must be boolean')
+        if action == 'attack_until_swings':
+            require(step['actor'] in player_ids, f'{where}: attack_until_swings needs a player')
+            number(step['swings'], f'{where}.swings', 1, 50, True)
+            number(step['timeout_ms'], f'{where}.timeout_ms', 1, scenario.get('timeout_ms', 90000), True)
+            if 'hand' in step:
+                number(step['hand'], f'{where}.hand', 0, 1, True)
         if action in {'set_skill', 'gather_skill'}:
             number(step['skill'], f'{where}.skill', 1, 65535, True)
         if action == 'set_skill':
@@ -1116,7 +1229,7 @@ def validate(scenario, clock=REAL_CLOCK):
                 require(isinstance(field, dict) and len(field) == 1, f'{where}.fields[{index}]: expected one typed value')
                 (kind, value), = field.items()
                 require(kind in {'u8', 'u32', 'u64', 'string', 'buyback_guid', 'item_guid', 'item_bag', 'item_slot', 'gameobject_guid',
-                                 'vendor_slot', 'mail_id', 'mail_item_guid', 'equipment_set_guid',
+                                 'vendor_slot', 'mail_id', 'mail_item_guid', 'money_mail_id', 'auction_id', 'equipment_set_guid',
                                  'packed_equipment_set_guid',
                                  'actor_guid', 'packed_actor_guid', 'nearest_creature_guid',
                                  'pet_guid', 'stabled_pet', 'duel_arbiter', 'invited_battleground_type',
@@ -1128,10 +1241,13 @@ def validate(scenario, clock=REAL_CLOCK):
                     require(value in actor_ids, f'{where}.fields[{index}]: expected a player or creature id')
                 elif kind in {'pet_guid', 'duel_arbiter', 'invited_battleground_type'}:
                     require(value in player_ids, f'{where}.fields[{index}]: expected a player id')
+                elif kind == 'money_mail_id':
+                    number(value, f'{where}.fields[{index}]', 1, 2**32 - 1, True)
                 else:
                     maximum = {'u8': 255, 'u32': 2**32 - 1, 'u64': 2**64 - 1, 'buyback_guid': 2**31 - 1,
                                'item_guid': 2**32 - 1, 'item_bag': 2**32 - 1, 'item_slot': 2**32 - 1, 'gameobject_guid': 2**32 - 1,
-                               'vendor_slot': 2**32 - 1, 'mail_id': 2**32 - 1, 'mail_item_guid': 2**32 - 1, 'nearest_creature_guid': 2**32 - 1,
+                               'vendor_slot': 2**32 - 1, 'mail_id': 2**32 - 1, 'mail_item_guid': 2**32 - 1,
+                               'auction_id': 2**32 - 1, 'nearest_creature_guid': 2**32 - 1,
                                'equipment_set_guid': 9, 'packed_equipment_set_guid': 9,
                                'stabled_pet': 3, 'wildcard_entry': 255, 'wildcard_pending_cards': 1000,
                                'wildcard_lowest_card': 7}[kind]
@@ -1185,6 +1301,29 @@ def validate(scenario, clock=REAL_CLOCK):
             else:
                 require(not EVENT_TIME_FIELDS & step.keys(),
                         f'{where}: stream and since_spell only apply to event time metrics')
+            require(('economy_event' in step) == (metric == 'economy_log_rows'), f'{where}: economy_event belongs to economy_log_rows')
+            require(metric == 'economy_log_rows' or not {f for f in step if f.startswith('economy_')},
+                    f'{where}: economy fields belong to economy_log_rows')
+            if metric == 'economy_log_queued':
+                require(step['actor'] in player_ids, f'{where}: economy_log_queued needs a player')
+            if metric == 'economy_log_rows':
+                require(step['actor'] in player_ids, f'{where}: economy_log_rows needs a player')
+                require(step['economy_event'] in ECONOMY_EVENTS, f'{where}: unknown economy_event')
+                if 'item' in step:
+                    number(step['item'], f'{where}.item', 1, 2**31 - 1, True)
+                if 'economy_save' in step:
+                    require(type(step['economy_save']) is bool, f'{where}: economy_save must be boolean')
+                for field in ('economy_other', 'economy_other_account'):
+                    if field in step:
+                        require(step[field] in player_ids, f'{where}: {field} must name a player')
+                if 'economy_item_of' in step:
+                    number(step['economy_item_of'], f'{where}.economy_item_of', 1, 2**31 - 1, True)
+                for field in ('economy_count', 'economy_cost_item', 'economy_cost_count', 'economy_source'):
+                    if field in step:
+                        number(step[field], f'{where}.{field}', 0, 2**32 - 1, True)
+                for field in ('economy_gold', 'economy_tokens', 'economy_min_tokens'):
+                    if field in step:
+                        number(step[field], f'{where}.{field}', -2**62, 2**62, True)
             if 'creator_only' in step:
                 require(metric == 'owned_creature_count', f'{where}: creator_only needs owned_creature_count')
                 require(type(step['creator_only']) is bool, f'{where}: creator_only must be boolean')
@@ -1194,11 +1333,21 @@ def validate(scenario, clock=REAL_CLOCK):
                 require(step['actor'] in player_ids, f'{where}: equipment metric needs a player')
                 number(step.get('slot'), f'{where}.slot', 0, 18, True)
             if metric in {'known_entry_rank', 'owned_creature_spell_proc_count', 'owned_creature_summon_count',
-                          'owned_creature_spell_cast_count'}:
+                          'owned_creature_spell_cast_count', 'owned_creature_total_cast_count'}:
                 require(step['actor'] in player_ids, f'{where}: metric needs a player')
                 number(step.get('entry'), f'{where}.entry', 1, 2**31 - 1, True)
             if metric in {'pet_autocast_enabled', 'owned_creature_spell_proc_count', 'owned_creature_spell_cast_count'}:
                 number(step.get('spell'), f'{where}.spell', 1, 2**31 - 1, True)
+            if metric == 'owned_creature_total_cast_count' and 'spell' in step:
+                number(step['spell'], f'{where}.spell', 1, 2**31 - 1, True)
+            if 'triggered' in step:
+                require(metric == 'owned_creature_total_cast_count',
+                        f'{where}: triggered applies to owned_creature_total_cast_count')
+                require(type(step['triggered']) is bool, f'{where}: triggered must be boolean')
+            if 'cumulative' in step:
+                require(metric == 'owned_creature_total_cast_count',
+                        f'{where}: cumulative applies to owned_creature_total_cast_count')
+                require(type(step['cumulative']) is bool, f'{where}: cumulative must be boolean')
             if metric in {'spell_damage_done', 'spell_damage_taken'} and 'base' in step:
                 number(step['base'], f'{where}.base', 0, 2**32 - 1, True)
             if 'stacks' in step:
@@ -1214,6 +1363,8 @@ def validate(scenario, clock=REAL_CLOCK):
                 require(step.get('target') in actor_ids, f'{where}: can_attack metric needs the attacked unit')
                 if 'spell' in step:
                     number(step['spell'], f'{where}.spell', 1, 2**32 - 1, True)
+            if metric == 'reaction_to':
+                require(step.get('target') in actor_ids, f'{where}: reaction_to metric needs the target unit')
             if metric == 'carried_aura_count':
                 require(type(step.get('spells')) is list and 0 < len(step['spells']) <= 50,
                         f'{where}: carried_aura_count must list 1-50 spells')
@@ -1222,8 +1373,10 @@ def validate(scenario, clock=REAL_CLOCK):
             elif 'spells' in step:
                 require(False, f'{where}: spells only applies to carried_aura_count')
             if 'periodic' in step:
-                require(metric in {'spell_damage_done', 'spell_damage_taken', 'spell_healing_done',
-                                   'spell_healing_taken', 'spell_damage_total', 'spell_damage_count'}
+                require(metric in SPELL_DAMAGE_METRICS | {'spell_damage_done', 'spell_damage_taken',
+                                                         'spell_healing_done', 'spell_healing_taken',
+                                                         'spell_log_count', 'spell_absorb_total',
+                                                         'spell_resist_total', 'spell_damage_with_resist_total'}
                         and type(step['periodic']) is bool,
                         f'{where}: periodic requires a damage/healing calculation and a boolean')
             require(metric in METRICS, f'{where}: unknown metric')
@@ -1261,6 +1414,7 @@ def validate(scenario, clock=REAL_CLOCK):
                         f'{where}: scaled output needs a player and target')
                 number(step.get('amount'), f'{where}.amount', 1, 2**31 - 1, True)
                 require(type(step.get('healing', False)) is bool, f'{where}.healing must be a boolean')
+                require(type(step.get('absorb', False)) is bool, f'{where}.absorb must be a boolean')
             if metric == 'sent_visible_item':
                 number(step.get('slot'), f'{where}.slot', 0, 18, True)
             if metric in {'creature_query_rank', 'creature_query_quest_item'}:
@@ -1272,12 +1426,13 @@ def validate(scenario, clock=REAL_CLOCK):
                           'nearby_creature_max_health',
                           'nearby_creature_health_pct', 'nearby_creature_sent_spellclick', 'nearby_creature_sent_gossip', 'nearby_creature_can_attack',
                           'nearby_creature_mount_display', 'nearby_creature_display', 'nearby_creature_aura_count',
-                          'nearby_creature_scale', 'nearby_creature_at_client', 'loot_gear_item_level'}:
+                          'nearby_creature_scale', 'nearby_creature_at_client', 'nearby_creature_selectable',
+                          'loot_gear_item_level'}:
                 require(step['actor'] in player_ids, f'{where}: dungeon/loot metric needs a player')
             if metric in {'nearby_creature_template', 'nearby_creature_max_health', 'nearby_creature_health_pct',
                           'nearby_creature_sent_spellclick', 'nearby_creature_sent_gossip', 'nearby_creature_can_attack',
                           'nearby_creature_mount_display', 'nearby_creature_display', 'nearby_creature_aura_count',
-                          'nearby_creature_scale', 'nearby_creature_at_client'}:
+                          'nearby_creature_scale', 'nearby_creature_at_client', 'nearby_creature_selectable'}:
                 number(step.get('entry'), f'{where}.entry', 1, 2**32 - 1, True)
             if metric == 'nearby_creature_aura_count':
                 number(step.get('spell'), f'{where}.spell', 1, 2**31 - 1, True)
@@ -1287,8 +1442,16 @@ def validate(scenario, clock=REAL_CLOCK):
             validate_placement_metric(step, where, player_ids)
             require(metric not in PLACEMENT_AUDIT_METRICS or placement_audited,
                     f'{where}: placement audit metric needs an earlier placement_audit')
-            require('entries' not in step or metric == 'map_creature_count',
-                    f'{where}: entries only applies to map creature counts')
+            require('entries' not in step or metric in {'map_creature_count', 'nearby_gameobject_count'},
+                    f'{where}: entries only applies to map creature and nearby gameobject counts')
+            if metric == 'nearby_gameobject_count':
+                require(('entry' in step) != ('entries' in step), f'{where}: give entry or entries, not both')
+                if 'entries' in step:
+                    require(type(step['entries']) is list and 0 < len(step['entries']) <= 50,
+                            f'{where}.entries must be a list of 1 to 50 entries')
+                    for index, entry in enumerate(step['entries']):
+                        number(entry, f'{where}.entries[{index}]', 1, 2**32 - 1, True)
+                    require(len(set(step['entries'])) == len(step['entries']), f'{where}.entries has a duplicate entry')
             if metric == 'map_creature_count':
                 require(step['actor'] in player_ids, f'{where}: creature count needs a player')
                 if 'entry' in step:
@@ -1365,22 +1528,19 @@ def validate(scenario, clock=REAL_CLOCK):
             if metric == 'quest_query_text_contains':
                 require(isinstance(step.get('text'), str) and bool(step['text']),
                         f'{where}: quest_query_text_contains needs text')
-            if metric == 'client_spell_row_contains':
-                require(isinstance(step.get('text'), str) and bool(step['text']),
-                        f'{where}: client_spell_row_contains needs text')
-            if metric == 'client_spell_row_u32':
-                number(step.get('index'), f'{where}.index', 0, None, True)
             if metric.startswith('aura') or metric in {
-                    'knows_spell', 'spell_rank', 'first_rank_spell', 'cooldown_ms', 'spell_cooldown_packet_ms', 'sent_aura_amount', 'global_cooldown_ms', 'spell_charges', 'cast_remaining_ms', 'has_talent',
+                    'knows_spell', 'spell_rank', 'first_rank_spell', 'cooldown_ms', 'spell_cooldown_packet_ms',
+                    'spell_cooldown_modify_count', 'sent_aura_amount', 'global_cooldown_ms', 'spell_charges', 'cast_remaining_ms', 'has_talent',
                     'pet_knows_spell', 'client_knows_spell', 'client_spellbook_copies', 'learned_spell_at',
                     'client_cooldown_ready', 'client_cooldown_clears', 'client_cooldown_blocked_casts',
+                    'skill_line_ability', 'skill_line_ability_at', 'skill_line_after_initial', 'skill_line_after_learned',
                     'pet_aura_stacks', 'pet_aura_duration_ms', 'charm_aura_stacks', 'spell_active',
                     'dynamic_object', 'dynamic_object_count', 'dynamic_object_duration_ms', 'dynamic_object_height',
                     'dynamic_object_radius', 'dynamic_object_size', 'spell_power_cost',
                     'skill_line_for_spell',
                     'spell_damage_done', 'spell_damage_taken', 'spell_healing_taken', 'spell_hit_bonus_taken',
                     'spell_cast_count', 'spell_go_count', 'spell_modifier', 'spell_cast_time_ms',
-                    'client_cast_time_ms', 'client_attributes', 'client_spell_targets',
+                    'client_cast_time_ms', 'client_attributes', 'client_spell_targets', 'spell_start_unit_target',
                     'spell_max_range', 'spell_ignores_los', 'spell_max_stacks', 'spell_duration_ms', 'spell_healing_done',
                     'spell_done_crit_chance',
                     'spell_family_flags',
@@ -1390,11 +1550,12 @@ def validate(scenario, clock=REAL_CLOCK):
                     'script_spell_damage_taken', 'spell_id_for_difficulty', 'script_periodic_damage_taken',
                     'script_heal_received', 'spell_effect_value', 'spell_effect_radius', 'spell_critical_damage',
                     'armor_reduced_damage', 'spell_calc_amount_hooks',
-                    'spell_immune', 'spell_effect_immune', 'spell_damage_count', 'spell_damage_total',
+                    'spell_immune', 'spell_effect_immune',
                     'spell_log_count', 'spell_absorb_total', 'spell_resist_total', 'spell_damage_with_resist_total',
-                    'spell_uses_armor', 'pet_aura_amount', 'pet_aura_amplitude_ms', 'spell_heal_count', 'spell_heal_total',
-                    'spell_effective_heal_total', 'spell_heal_absorb_total', 'spell_energize_count',
-                    'spell_energize_total', 'spell_proc_count', 'spell_proc_chance', 'aura_proc_rate',
+                    'spell_uses_armor', 'pet_aura_amount', 'pet_aura_amplitude_ms', 'spell_heal_absorb_total',
+                    'spell_energize_count', 'spell_energize_total', 'spell_proc_count', 'spell_proc_chance',
+                    'spell_proc_cooldown_ms',
+                    'aura_proc_rate',
                     'temporary_spell_replacement',
                     'cast_failure',
                     'trainer_window_state', 'trainer_window_ability', 'spellbook_superseded_for',
@@ -1402,7 +1563,7 @@ def validate(scenario, clock=REAL_CLOCK):
                     'spellbook_notify_id_mismatches', 'client_chat_lines_for',
                     'client_removals_keeping_buttons_for', 'client_placing_learns_for',
                     'client_placing_supersedes_for', 'client_spell_rank_for', 'client_spell_caster_aura_for',
-                    'client_spell_row_restored', 'client_spell_row_contains', 'client_spell_row_u32'}:
+                    'client_spell_row_restored'} | SPELL_DAMAGE_METRICS | SPELL_HEAL_METRICS:
                 require('spell' in step, f'{where}: metric needs spell')
                 if metric == 'spell_id_for_difficulty':
                     require('target' in step, f'{where}: spell_id_for_difficulty needs a target')
@@ -1410,15 +1571,20 @@ def validate(scenario, clock=REAL_CLOCK):
                 require(metric in ('melee_attacks_taken', 'melee_attack_taken_last_ms'),
                         f'{where}: victim_state only filters melee attacks taken')
                 number(step['victim_state'], f'{where}.victim_state', 0, MAX_VICTIM_STATE, True)
+            if 'block_kind' in step:
+                require(metric in ('melee_blocks_taken_count', 'melee_blocks_taken_total'),
+                        f'{where}: block_kind only filters melee_blocks_taken metrics')
+                allowed_kinds = {'all', 'normal', 'critical', 'other', 'full'} if metric == 'melee_blocks_taken_count' \
+                    else {'all', 'normal', 'critical', 'other'}
+                require(step['block_kind'] in allowed_kinds, f'{where}: invalid block_kind')
             for key in ('glancing', 'blocked'):
                 if key in step:
                     require(metric in MELEE_OUTCOME_METRICS or (key == 'blocked' and metric in SPELL_DAMAGE_METRICS),
                             f'{where}: {key} only filters melee or spell damage events')
                     require(type(step[key]) is bool, f'{where}: {key} must be boolean')
             if 'caster_entry' in step:
-                require(metric in SPELL_DAMAGE_METRICS | {'spell_heal_count', 'spell_heal_total',
-                                                          'spell_effective_heal_total', 'spell_energize_count',
-                                                          'spell_energize_total'},
+                require(metric in SPELL_DAMAGE_METRICS | SPELL_HEAL_METRICS |
+                        {'spell_energize_count', 'spell_energize_total'},
                         f'{where}: caster_entry only filters spell damage or healing events')
                 require(not ({'entry', 'pet', 'caster'} & step.keys()),
                         f'{where}: caster_entry replaces the entry, pet and caster filters')
@@ -1432,9 +1598,8 @@ def validate(scenario, clock=REAL_CLOCK):
                 require(type(step['resisted']) is bool, f'{where}: resisted must be boolean')
             for key in ('pet', 'critical'):
                 if key in step:
-                    require(metric in {'spell_damage_count', 'spell_damage_total', 'spell_heal_count',
-                                       'spell_heal_total', 'spell_effective_heal_total', 'spell_log_count',
-                                       'spell_absorb_total', 'spell_resist_total'}
+                    require(metric in SPELL_DAMAGE_METRICS | SPELL_HEAL_METRICS |
+                            {'spell_log_count', 'spell_absorb_total', 'spell_resist_total'}
                             or (key == 'critical' and metric == 'spell_heal_absorb_total')
                             or (key == 'critical' and metric in MELEE_OUTCOME_METRICS | EVENT_TIME_METRICS
                                 | {'spell_damage_with_resist_total'})
@@ -1445,14 +1610,13 @@ def validate(scenario, clock=REAL_CLOCK):
                                                            'battleground_output_ratio', 'can_detect'}),
                             f'{where}: {key} only filters supported spell combat events')
                     require(type(step[key]) is bool, f'{where}: {key} must be boolean')
-            if metric in {'spell_go_count', 'spell_damage_count', 'spell_damage_total'} and 'entry' in step:
+            if metric in SPELL_DAMAGE_METRICS | {'spell_go_count'} and 'entry' in step:
                 number(step['entry'], f'{where}.entry', 1, 2**32 - 1, True)
                 require('pet' not in step, f'{where}: spell combat query selects either pet or entry')
-            if metric in {'spell_go_count', 'spell_damage_count', 'spell_damage_total'} and 'caster' in step:
+            if metric in SPELL_DAMAGE_METRICS | {'spell_go_count'} and 'caster' in step:
                 require('pet' not in step and 'entry' not in step, f'{where}: cast query selects one caster source')
             if 'target_pet' in step:
-                require(metric in {'spell_heal_count', 'spell_heal_total', 'spell_effective_heal_total',
-                                   'spell_energize_count', 'spell_energize_total'}
+                require(metric in SPELL_HEAL_METRICS | {'spell_energize_count', 'spell_energize_total'}
                         and step.get('target') in player_ids, f'{where}: target_pet needs a healing or energize target player')
                 require(type(step['target_pet']) is bool, f'{where}: target_pet must be boolean')
             if metric in {'spell_damage_done', 'melee_damage_done', 'spell_damage_taken', 'melee_damage_taken',
@@ -1487,7 +1651,7 @@ def validate(scenario, clock=REAL_CLOCK):
             if metric == 'has_aura_state':
                 require('target' in step, f'{where}: {metric} metric needs target')
                 number(step.get('aura_state'), f'{where}.aura_state', 0, 32, True)
-            if metric in {'point_distance_2d', 'spawn_distance'} or metric in POINT_PLACEMENT_METRICS:
+            if metric in {'point_distance_2d', 'point_line_of_sight', 'spawn_distance'} or metric in POINT_PLACEMENT_METRICS:
                 for key in ('x', 'y'):
                     number(step.get(key), f'{where}.{key}', -17000, 17000)
             elif 'x' in step or 'y' in step:
@@ -1519,7 +1683,8 @@ def validate(scenario, clock=REAL_CLOCK):
             if metric == 'spell_family_flags':
                 number(step.get('index', 0), f'{where}.index', 0, 2, True)
             if 'hand' in step:
-                maximum = 1 if metric in {'melee_attack_count', 'melee_damage_count', 'melee_damage_total'} else 2
+                maximum = 1 if metric in {'melee_attack_count', 'melee_damage_count', 'melee_damage_total',
+                                          'melee_misses_dealt', 'melee_dodges_dealt', 'melee_parries_dealt'} else 2
                 number(step['hand'], f'{where}.hand', 0, maximum, True)
             if 'school' in step and metric == 'spell_crit_chance':
                 number(step['school'], f'{where}.school', 0, 6, True)
@@ -1603,8 +1768,12 @@ def validate(scenario, clock=REAL_CLOCK):
                           'owned_creature_power', 'owned_creature_threat_multiplier',
                           'owned_creature_spell_crit_chance', 'owned_creature_react_state',
                           'owned_creature_school_spell_crit_chance', 'owned_creature_combat_reach',
-                          'owned_creature_position_x', 'owned_creature_position_y', 'owned_creature_position_z'}:
+                          'owned_creature_position_x', 'owned_creature_position_y', 'owned_creature_position_z',
+                          'owned_creature_copy_x', 'owned_creature_copy_y'}:
                 require('entry' in step, f'{where}: metric needs creature entry')
+            if metric in {'owned_creature_copy_x', 'owned_creature_copy_y'}:
+                require('index' in step, f'{where}: owned_creature_copy metric needs index')
+                number(step['index'], f'{where}.index', 0, 31, True)
             if metric == 'owned_creature_school_spell_crit_chance':
                 require('spell' in step, f'{where}: metric needs a magic probe spell')
             if metric in {'owned_creature_crit_chance', 'owned_creature_threat', 'melee_crit_chance_against'}:
@@ -1653,8 +1822,10 @@ def validate(scenario, clock=REAL_CLOCK):
                           'nearby_gameobject_display', 'nearby_gameobject_orientation'}:
                 require('entry' in step, f'{where}: metric needs gameobject entry')
             if metric in {'quest_status', 'quest_takeable', 'quest_objective_count', 'quest_log_slot',
-                          'quest_log_client_slot', 'quest_log_client_count'}:
+                          'quest_log_client_slot', 'quest_log_client_count', 'quest_poi_count'}:
                 require('quest' in step, f'{where}: metric needs quest')
+            if metric == 'quest_log_sent_slot_at_extended_state':
+                number(step.get('slot'), f'{where}.slot', 0, NATIVE_QUEST_LOG_SIZE - 1, True)
             if metric == 'dialog_status':
                 require('entry' in step, f'{where}: metric needs creature entry')
             if metric == 'item_loot_item_rate':
@@ -1748,6 +1919,7 @@ def validate(scenario, clock=REAL_CLOCK):
                           'owned_creature_spell_crit_chance', 'owned_creature_react_state',
                           'owned_creature_school_spell_crit_chance', 'owned_creature_combat_reach',
                           'owned_creature_position_x', 'owned_creature_position_y', 'owned_creature_position_z',
+                          'owned_creature_copy_x', 'owned_creature_copy_y',
                           'pet_entry', 'pet_aura_stacks', 'pet_is_banker', 'pet_display', 'pet_flags', 'pet_mirror_image', 'pet_name_is', 'pet_native_display', 'pet_scale',
                           'pet_knows_spell', 'pet_distance', 'pet_bearing', 'pet_casting', 'pet_loading',
                           'owned_creature_count', 'owned_creature_spacing', 'charm_entry', 'charm_distance',
@@ -1772,7 +1944,7 @@ def validate(scenario, clock=REAL_CLOCK):
                           'spellbook_superseded_for', 'spellbook_loud_supersedes_for', 'client_chat_lines_for',
                           'client_removals_keeping_buttons_for', 'client_placing_learns_for',
                           'client_placing_supersedes_for', 'client_spell_rank_for', 'client_spell_caster_aura_for',
-                          'client_spell_row_restored', 'client_spell_row_contains', 'client_spell_row_u32',
+                          'client_spell_row_restored',
                           'spellbook_client_notable',
                           'spellbook_cues_in_last_buy', 'spellbook_last_buy_cued',
                           'cast_speed_multiplier', 'spell_crit_chance', 'spell_power_cost', 'skill_line_for_spell',
@@ -1786,6 +1958,7 @@ def validate(scenario, clock=REAL_CLOCK):
                           'has_title',
                           'quest_status', 'quest_takeable', 'quest_objective_count', 'dialog_status',
                           'quest_log_slot', 'quest_log_client_slot', 'quest_log_client_count', 'quest_log_has_room',
+                          'quest_poi_count', 'quest_log_sent_slot_at_extended_state',
                           'ball_offer_count', 'ball_offers_quest',
                           'ball_carried_count', 'ball_carried_quest',
                           'ball_turn_in_count', 'ball_turn_in_quest',
@@ -1806,6 +1979,8 @@ def validate(scenario, clock=REAL_CLOCK):
                 require(snapshots.get(step['relative_to']) == shape, f'{where}: missing or incompatible snapshot')
             if 'ratio_to' in step:
                 require(step['ratio_to'] in snapshots, f'{where}: missing ratio snapshot')
+            require(metric not in SPELL_EXTREMUM_METRICS or not {'relative_to', 'ratio_to'} & step.keys(),
+                    f'{where}: a spell extremum is not compared to a snapshot')
             if action == 'snapshot':
                 name = step['save_as']
                 require(isinstance(name, str) and ACTOR_ID.fullmatch(name), f'{where}: invalid snapshot name')

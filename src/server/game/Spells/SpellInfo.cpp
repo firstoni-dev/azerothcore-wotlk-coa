@@ -16,6 +16,7 @@
  */
 
 #include "SpellInfo.h"
+#include "AscensionBattlegroundCombat.h"
 #include "Chat.h"
 #include "ConditionMgr.h"
 #include "Corpse.h"
@@ -514,6 +515,9 @@ int32 SpellEffectInfo::CalcValue(Unit const* caster, int32 const* bp, Unit const
             basePoints += randvalue;
             break;
     }
+
+    if (caster && (!bp || *bp == BasePoints))
+        basePoints = AscensionBattlegroundCombat::RankCatchUpBasePoints(caster, _spellInfo, EffectIndex, basePoints);
 
     float value = float(basePoints);
 
@@ -1262,10 +1266,15 @@ bool SpellInfo::ComputeIsStackableWithRanks() const
     if (SpellName[0] && std::string_view(SpellName[0]).starts_with(RunicTattoos))
         return false;
 
-    // Pyromancer Ascensions (Executus, Ragnaros) are stance-bar spells whose ranks replace each other.
+    // Pyromancer Descensions/Ascensions (Executus, Ragnaros) are stance-bar spells whose ranks replace each other.
     constexpr std::string_view Ascensions = "Ascension of ";
-    if (SpellName[0] && std::string_view(SpellName[0]).starts_with(Ascensions))
-        return false;
+    constexpr std::string_view Descensions = "Descension of ";
+    if (SpellName[0])
+    {
+        std::string_view const name(SpellName[0]);
+        if (name.starts_with(Ascensions) || name.starts_with(Descensions))
+            return false;
+    }
 
     if (IsPassive())
         return false;
@@ -3210,7 +3219,7 @@ int32 SpellInfo::CalcPowerCost(Unit const* caster, SpellSchoolMask schoolMask, S
         {
             // health as power used
             case POWER_HEALTH:
-                powerCost += int32(CalculatePct(caster->GetCreateHealth(), ManaCostPercentage));
+                powerCost += int32(CalculatePct(UsesMaxHealthForCost ? caster->GetMaxHealth() : caster->GetCreateHealth(), ManaCostPercentage));
                 break;
             case POWER_MANA:
                 powerCost += int32(CalculatePct(UsesMaxManaForCost ? caster->GetMaxPower(POWER_MANA) : caster->GetCreateMana(), ManaCostPercentage));
@@ -3279,7 +3288,7 @@ int32 SpellInfo::CalcPowerCost(Unit const* caster, SpellSchoolMask schoolMask, S
     if (PowerType == POWER_MANA && caster->IsPlayer() && caster->getClass() == CLASS_CULTIST && SpellFamilyName == 31)
     {
         uint32 insanity = caster->GetAura(500706) ? caster->GetAura(500706)->GetStackAmount() : 0;
-        if (Id == 801153 && insanity >= 60)
+        if (Id == 801153 && insanity > 60)
             return 0;
         if (!IsChanneled() && (!CastTimeEntry || CastTimeEntry->CastTime == 0))
             if (AuraEffect const* talent = caster->GetAuraEffect(582307, EFFECT_0))

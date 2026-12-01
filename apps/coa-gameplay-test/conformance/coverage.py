@@ -446,15 +446,18 @@ METRIC_EVIDENCE = {
                      'nearby_creature_at_client', 'spell_go_count',
                      'pet_melee_crits', 'pet_melee_plain_count', 'pet_melee_hits',
                      'pet_melee_blocked', 'health', 'owned_creature_avoided_count', 'owned_creature_attack_count',
-                     'owned_creature_health', 'server_packets', 'server_packet_u32',
-                     'owned_creature_spell_cast_count'),
+                     'owned_creature_health', 'server_packets', 'server_packet_u32', 'server_packet_float',
+                     'owned_creature_spell_cast_count', 'owned_creature_summon_count', 'summon_pending',
+                     'spell_cooldown_modify_count'),
                     EVENT),
     **dict.fromkeys(('spell_modifier', 'spell_power_cost', 'spell_effect_value', 'spell_max_stacks',
                      'spell_cast_time_ms', 'spell_duration_ms', 'spell_effect_radius', 'spell_max_range',
                      'aura_amount', 'aura_duration_ms', 'aura_amplitude_ms', 'aura_charges', 'cooldown_ms',
+                     'spell_charges',
                      'spell_cooldown_packet_ms',
                      'spell_damage_done', 'spell_healing_done', 'spell_healing_taken', 'spell_critical_damage',
-                     'spell_done_crit_chance', 'spell_taken_crit_chance', 'melee_damage_done', 'aoe_damage_taken',
+                     'spell_done_crit_chance', 'spell_taken_crit_chance', 'spell_hit_bonus_taken',
+                     'melee_damage_done', 'aoe_damage_taken',
                      'script_spell_damage_taken', 'spell_damage_taken', 'melee_damage_taken',
                      'script_heal_received', 'item_armor_by_subclass', 'spell_effect_immune', 'spell_immune',
                      'owned_aura', 'owned_creature_aura_max_duration_ms', 'armor_reduced_damage',
@@ -479,9 +482,14 @@ METRIC_EVIDENCE = {
                      'item_count', 'track_creature_type', 'owned_creature_stat', 'owned_creature_display',
                      'distance_2d', 'point_distance_2d', 'can_detect', 'temporary_spell_replacement',
                      'owned_creature_remaining_ms', 'block_value', 'school_prohibited', 'object_scale', 'rooted',
-                     'carried_aura_count', 'unit_scale', 'melee_crit_taken_chance', 'display_of_creature'), STATE),
+                     'distracted',
+                     'carried_aura_count', 'unit_scale', 'melee_crit_taken_chance', 'display_of_creature',
+                     'loot_count', 'forced_forward'), STATE),
     'enemy_player_aura_duration_ms': READBACK,
-    **dict.fromkeys(('healing_power', 'swim_speed_rate', 'skill_bonus', 'mana_regen_interrupted'), STATE),
+    'map_id': READBACK,
+    **dict.fromkeys(('healing_power', 'swim_speed_rate', 'skill_bonus', 'mana_regen_interrupted',
+                     'position_y', 'position_z', 'viewpoint_entry', 'stealth_detection', 'reputation_gain',
+                     'pet_entry', 'pet_health', 'reaction_to'), STATE),
     'combat_rating_bonus': STATE,
 }
 CRIT_WORDS = r'critical strike chance|chance to critically'
@@ -493,9 +501,9 @@ STATE_PROMISES = {
     'spell_hit_chance': r'hit chance|chance to hit', 'expertise': r'expertise',
     'spell_power': r'spell power|spell damage',
     'attack_power': r'attack power', 'ranged_attack_power': r'ranged attack power',
-    'max_health': r'maximum health', 'owned_creature_max_health': r'maximum health', 'max_power': POWER_WORDS,
+    'max_health': r'maximum health', 'owned_creature_max_health': r'(?:maximum )?health', 'max_power': POWER_WORDS,
     'power': rf'{POWER_WORDS}|\bcosts?', 'unit_flag_set': r'disarm\w*',
-    'run_speed_rate': r'movement speed|run speed|slow\w*',
+    'run_speed_rate': r'movement speed|run speed|slow\w*|(?:increas\w*|reduc\w*) (?:your|their|its) speed',
     'attack_time_ms': r'haste|attack speed', 'parry_chance': r'parry', 'dodge_chance': r'dodge',
     'block_chance': r'block', 'block_value': r'block value',
     'melee_crit_chance': CRIT_WORDS, 'melee_crit_chance_refreshed': CRIT_WORDS,
@@ -512,7 +520,7 @@ STATE_PROMISES = {
     'nearest_creature_distance': r'return\w*|teleport\w*',
     'track_creature_type': r'location|track\w*',
     'owned_creature_stat': r'stamina|strength|agility|intellect|spirit',
-    'display_id': r'transform\w*',
+    'display_id': r'transform\w*|take on the form',
     'owned_creature_display': r'transform\w*',
     'threat_per_damage': r'threat',
     'threat_multiplier': r'threat',
@@ -521,6 +529,7 @@ STATE_PROMISES = {
     'spell_done_crit_chance': CRIT_WORDS,
     'spell_done_crit_chance_scripted': CRIT_WORDS,
     'spell_taken_crit_chance': CRIT_WORDS,
+    'spell_hit_bonus_taken': r'hit chance|chance (?:for (?:allies|spells) )?to hit',
     'critical_block_chance': r'critical block',
     'owned_creature_spell_hit_chance': r'hit chance|chance to hit',
     'alive': r'\bdie\b|death|dead', 'can_attack': r'\battack',
@@ -538,10 +547,21 @@ STATE_PROMISES = {
     'skill_bonus': r'skill', 'mana_regen_interrupted': r'mana regenerat\w*',
     'combat_rating_bonus': RATING_WORDS,
     'rooted': r'root\w*|unable to move',
+    'distracted': r'distract\w*',
     'unit_scale': r'size|scale',
     'melee_crit_taken_chance': rf'{CRIT_WORDS}|critically strike',
-    'display_of_creature': r'transform\w*',
+    'display_of_creature': r'transform\w*|take on the form',
     'carried_aura_count': r'empower\w*|steal(?:s|ing)?|stolen',
+    'loot_count': r'pocket\w*|loot\w*',
+    'forced_forward': r'roll forward|forc(?:e[ds]?|ing)\s+(?:you|the target|them|to move)\s+forward|moves? forward',
+    'position_y': r'teleport\w*',
+    'position_z': r'teleport\w*',
+    'viewpoint_entry': r'vision|sight|eye',
+    'stealth_detection': r'stealth detection|detect\w*.*stealth|stealth\w*',
+    'reputation_gain': r'reputation',
+    'pet_entry': r'hound|pet|summon\w*|dismiss\w*|bring\w* back|tame\w*',
+    'pet_health': r'dead|resurrect\w*|reviv\w*|bring\w* back|health',
+    'reaction_to': r'neutral|hostile|friendly|aggressive|reaction',
 }
 EVENT_PROMISES = {'spell_go_count': r'unleash\w*|cast\w*'}
 CONTRAST_CHECKS = frozenset({PASSIVE_DELTA, BEHAVIOUR_METRIC_DELTA, BEHAVIOUR_PARTY_STAT_RATIO})
@@ -563,6 +583,7 @@ CONTRAST_PROOF = {
     'spell_done_crit_chance': LEARNED_CONTRAST,
     'spell_done_crit_chance_scripted': LEARNED_CONTRAST,
     'spell_taken_crit_chance': LEARNED_CONTRAST,
+    'spell_hit_bonus_taken': LEARNED_CONTRAST,
     'ranged_taken_crit_chance': LEARNED_CONTRAST,
     'critical_block_chance': LEARNED_CONTRAST,
     'spell_resist_chance': LEARNED_CONTRAST,
@@ -726,11 +747,46 @@ def metric_class(verdict: Verdict) -> str:
     return metric_evidence()[metric]
 
 
+def require_generated_metric_evidence(expectations) -> None:
+    classes, known = evidence_classes(), metric_evidence()
+    missing = sorted({(expectation.label, metric) for expectation in expectations
+                      if classes.get(expectation.check) == BY_METRIC
+                      for metric in [observed_metric(expectation.model or {})]
+                      if isinstance(metric, str) and metric not in known})
+    if missing:
+        raise EvidenceError('; '.join(f'{label}: metric {metric!r} has no evidence class in coverage.METRIC_EVIDENCE'
+                                      for label, metric in missing))
+
+
+def observed_metric(model: dict) -> str | None:
+    return model.get('evidence_metric', model.get('metric', model.get('observe_metric')))
+
+
 NO_STACK_WORDS = r'do(?:es)? not stack'
-CONDITION_WORDS = r'while|whenever|as long as'
+CONDITION_WORDS = r'while|whenever|as long as|after killing'
+PRIMARY_ATTRIBUTES_WORDS = r'primary attributes'
+PRIMARY_STAT_IDS = frozenset({0, 1, 2, 3, 4})
 
 
-def promised_state(verdict: Verdict, clause: str, promise: str = '', promises: dict[str, str] | None = None) -> bool:
+def primary_attributes_measured(verdict: Verdict, clause: str, promise: str,
+                                claim_verdicts: tuple[Verdict, ...]) -> bool:
+    detail = verdict.detail or {}
+    if (verdict.check != BEHAVIOUR_METRIC_DELTA or detail.get(PASSIVE_METRIC) != 'stat_exact'
+            or detail.get(CONTRAST) not in (LEARNED_CONTRAST, OWN_CAST_CONTRAST)):
+        return False
+    if re.search(rf'\b(?:{PRIMARY_ATTRIBUTES_WORDS})\b', f'{clause} {promise}', re.IGNORECASE) is None:
+        return False
+    measured = {(other.detail or {}).get('stat') for other in claim_verdicts
+                if other.status in CONFORMANT and other.status != 'closed'
+                and other.check == BEHAVIOUR_METRIC_DELTA
+                and (other.detail or {}).get(PASSIVE_METRIC) == 'stat_exact'
+                and (other.detail or {}).get(CONTRAST) in (LEARNED_CONTRAST, OWN_CAST_CONTRAST)
+                and not (other.detail or {}).get(DATA_ONLY)}
+    return PRIMARY_STAT_IDS <= measured
+
+
+def promised_state(verdict: Verdict, clause: str, promise: str = '', promises: dict[str, str] | None = None,
+                   claim_verdicts: tuple[Verdict, ...] = ()) -> bool:
     detail = verdict.detail or {}
     if verdict.check == BEHAVIOUR_GROUP_STACK_CAP:
         return (detail.get(STACKED_SAME) is True
@@ -743,7 +799,9 @@ def promised_state(verdict: Verdict, clause: str, promise: str = '', promises: d
     if verdict.check == BEHAVIOUR_METRIC_DELTA and detail.get(CONTRAST) not in (LEARNED_CONTRAST, OWN_CAST_CONTRAST):
         return False
     words = (state_promises() if promises is None else promises).get(detail[PASSIVE_METRIC])
-    return words is not None and re.search(rf'\b(?:{words})\b', f'{clause} {promise}', re.IGNORECASE) is not None
+    if words is not None and re.search(rf'\b(?:{words})\b', f'{clause} {promise}', re.IGNORECASE) is not None:
+        return True
+    return primary_attributes_measured(verdict, clause, promise, claim_verdicts)
 
 
 def conditional_text(text: str) -> bool:
@@ -801,7 +859,8 @@ def judged_sentence(clause: str, sentence: str) -> str:
 def verdict_evidence(verdict: Verdict, clause: str, by_label: dict[str, Verdict],
                      seen: frozenset[str] = frozenset(), promoted: frozenset[str] = frozenset(),
                      row: str = '', promise: str = '', partners: tuple[Verdict, ...] = (),
-                     sentence: str | None = None, promises: dict[str, str] | None = None) -> str:
+                     sentence: str | None = None, promises: dict[str, str] | None = None,
+                     claim_verdicts: tuple[Verdict, ...] = ()) -> str:
     if verdict.status not in CONFORMANT:
         return UNPROVEN
     kind = evidence_classes()[verdict.check]
@@ -828,7 +887,7 @@ def verdict_evidence(verdict: Verdict, clause: str, by_label: dict[str, Verdict]
     words = EVENT_PROMISES.get((verdict.detail or {}).get(PASSIVE_METRIC))
     if words is not None and re.search(rf'\b(?:{words})\b', clause, re.IGNORECASE) is None:
         return DATA
-    if observed == EVENT or (observed == STATE and promised_state(verdict, clause, promise, promises)):
+    if observed == EVENT or (observed == STATE and promised_state(verdict, clause, promise, promises, claim_verdicts)):
         return BEHAVIOUR
     return DATA
 
@@ -872,7 +931,8 @@ def claim_evidence(claim: dict, by_label: dict[str, Verdict], statuses: dict[str
         return UNPROVEN
     partners = tuple(matched) if row_labels is None else row_verdicts(row_labels, by_label, statuses)
     found = {verdict_evidence(verdict, claim[CLAIM_WORDS], by_label, promoted=promoted, row=row, promise=promise,
-                              partners=partners, sentence=sentence, promises=claim_state_promises(claim))
+                              partners=partners, sentence=sentence, promises=claim_state_promises(claim),
+                              claim_verdicts=tuple(matched))
              for verdict in matched}
     return BEHAVIOUR if BEHAVIOUR in found else DATA
 

@@ -25,8 +25,8 @@ from values import (ALLY, CAST_MARGIN_MS, CHARGE_OFFSET_YD, DUMMY_DISTANCE, DUMM
                     Z_99, Expectation, RankFacts, Unmodelled, armed_for, cast_aura_steps, cast_distance,
                     closes_distance, dataset,
                     equip_requirement, weapon_requirement,
-                    facts_of, gap_closer_expectation, gap_closer_target, is_hostile, required_aura_steps,
-                    pay_power_steps, required_target_health_steps, targets_ally)
+                    facts_of, gap_closer_expectation, gap_closer_target, honour_min_range, is_hostile,
+                    required_aura_steps, pay_power_steps, required_target_health_steps, targets_ally)
 
 HIT_CHECKS = ('hit_mean', 'melee_mean', 'periodic_total', 'unmodelled', GAP_CLOSER_DISTANCE)
 UNMODELLED = 'unmodelled: '
@@ -63,6 +63,8 @@ HIT_ROLES = ('hit_mean', 'periodic_total')
 HIT_LOCATION = 'hit_location'
 HIT_LOCATION_KEYS = ('map', 'x', 'y', 'z', 'o')
 WEAPON_SCHOOL_PERCENTS = 'weapon_school_percents'
+PLAIN_WEAPON_HITS = 'plain_weapon_hits'
+PLAIN_WEAPON_DAMAGE_PHRASE = re.compile(r'(?<!%\s)\bWeapon Damage\b')
 DRAIN_MS = 3000
 MAX_SCENARIO_MS = 600000
 MAX_ACCELERATED_SCENARIO_MS = 3600000
@@ -262,11 +264,12 @@ def effect_roll(low: float, high: float) -> Distribution:
 
 
 def weapon_hit(readout: Readout, effects: Sequence[int], caster: CasterStats, weapon: WeaponProfile | None,
-               *, percent_before_flat: bool = False) -> tuple[Distribution, float, list[str]]:
+               *, percent_before_flat: bool = False,
+               rolls: Mapping[int, Sequence[float]] | None = None) -> tuple[Distribution, float, list[str]]:
     if weapon is None:
         raise Unmodelled('weapon damage needs the weapon stats of the class file')
     percent = Fraction(1)
-    flat_floor = 0
+    flat_dist: Distribution = {0: 1.0}
     flat = 0.0
     texts: list[str] = []
     for index, effect in enumerate(effects):
@@ -276,17 +279,22 @@ def weapon_hit(readout: Readout, effects: Sequence[int], caster: CasterStats, we
             texts += shown
         elif effect in WEAPON_FLAT_EFFECTS:
             value, shown = fixed_value(readout, index, 'flat')
-            flat_floor += math.floor(value)
-            flat += value
+            if rolls and index in rolls:
+                values = rolls[index]
+                flat_dist = summed(flat_dist, rolled_hit(values))
+                flat += sum(values) / len(values)
+            else:
+                flat_dist = summed(flat_dist, {math.floor(value): 1.0})
+                flat += value
             texts += shown
     speed = weapon.normalized_speed if NORMALIZED_WEAPON_DMG in effects else weapon.speed_ms / 1000
     bonus = caster.ap / ATTACK_POWER_PER_DPS * speed
     roll = uniform(math.floor(weapon.min_damage + bonus), math.floor(weapon.max_damage + bonus))
     if percent_before_flat:
-        distribution = mapped(roll, lambda damage: math.floor(damage * percent) + flat_floor)
+        distribution = summed(mapped(roll, lambda damage: math.floor(damage * percent)), flat_dist)
         tooltip_mean = float(percent) * ((weapon.min_damage + weapon.max_damage) / 2 + bonus) + flat
     else:
-        distribution = mapped(roll, lambda damage: math.floor((damage + flat_floor) * percent))
+        distribution = mapped(summed(roll, flat_dist), lambda damage: math.floor(damage * percent))
         tooltip_mean = float(percent) * ((weapon.min_damage + weapon.max_damage) / 2 + bonus + flat)
     return distribution, tooltip_mean, ordered(readout, texts)
 
@@ -427,19 +435,55 @@ def mitigated(distribution: Distribution, mitigation: MitigationModel) -> Distri
     return result
 
 
+def plain_weapon_hit(effects: Sequence[int], caster: CasterStats, weapon: WeaponProfile | None,
+                     description: str, rank_id: int) -> tuple[Distribution, float, list[str]]:
+    if weapon is None:
+        raise Unmodelled('weapon damage needs the weapon stats of the class file')
+    if not PLAIN_WEAPON_DAMAGE_PHRASE.search(description):
+        raise Unmodelled(f'{rank_id} tooltip shows no plain Weapon Damage phrase')
+    speed = weapon.normalized_speed if NORMALIZED_WEAPON_DMG in effects else weapon.speed_ms / 1000
+    bonus = caster.ap / ATTACK_POWER_PER_DPS * speed
+    roll = uniform(math.floor(weapon.min_damage + bonus), math.floor(weapon.max_damage + bonus))
+    tooltip_mean = (weapon.min_damage + weapon.max_damage) / 2 + bonus
+    return roll, tooltip_mean, ['Weapon Damage']
+
+
+def plain_school_weapon_part(readout: Readout, effects: Sequence[int], caster: CasterStats,
+                             weapon: WeaponProfile | None, description: str,
+                             rank_id: int) -> tuple[Distribution, float, list[str]] | None:
+    weapon_effects = [index for index, effect in enumerate(effects) if effect in WEAPON_EFFECTS]
+    if ([effects[index] for index in weapon_effects] != [NORMALIZED_WEAPON_DMG]
+            or SCHOOL_DAMAGE not in effects
+            or any(value.effect_index in weapon_effects for value in readout.values)):
+        return None
+    if not PLAIN_WEAPON_DAMAGE_PHRASE.search(description):
+        return None
+    return plain_weapon_hit(effects, caster, weapon, description, rank_id)
+
+
 def expected_hit(readout: Readout, spell_effects: Sequence[int], caster: CasterStats, weapon: WeaponProfile | None,
                  mitigation: MitigationModel, *, aura_names: Sequence[int] = (), modifiers: Sequence[Modifier] = (),
                  ticks: int = 1, rolls: Mapping[int, Sequence[float]] | None = None,
                  triggered: Mapping[int, Triggered] | None = None, records: Records | None = None,
                  rank_id: int = 0, percent_before_flat: bool = False,
                  weapon_part: tuple[Distribution, float, list[str]] | None = None,
-                 percent_part: float | None = None, taken: Sequence[Modifier] = ()) -> HitModel:
+                 percent_part: float | None = None, taken: Sequence[Modifier] = (),
+                 plain_weapon: bool = False, description: str = '') -> HitModel:
     names = tuple(aura_names) or (0,) * len(spell_effects)
     kind, indexes = hit_kind(spell_effects, names, triggered, readout)
     events = 1
-    if kind == 'weapon':
+    if plain_weapon:
+        if kind != 'weapon':
+            raise Unmodelled(f'{rank_id} is listed in {PLAIN_WEAPON_HITS}, which models a weapon hit, not {kind}')
+        weapon_effects = [index for index, effect in enumerate(spell_effects) if effect in WEAPON_EFFECTS]
+        if len(weapon_effects) != 1 or spell_effects[weapon_effects[0]] not in WEAPON_FLAT_EFFECTS:
+            raise Unmodelled(f'{rank_id} in {PLAIN_WEAPON_HITS} needs one flat weapon effect, not {list(spell_effects)}')
+        if any(value.effect_index == weapon_effects[0] for value in readout.values):
+            raise Unmodelled(f'{rank_id} shows a tooltip token on effect {weapon_effects[0]}, not plain Weapon Damage')
+        distribution, tooltip_mean, texts = plain_weapon_hit(spell_effects, caster, weapon, description, rank_id)
+    elif kind == 'weapon':
         distribution, tooltip_mean, texts = weapon_hit(readout, spell_effects, caster, weapon,
-                                                        percent_before_flat=percent_before_flat)
+                                                        percent_before_flat=percent_before_flat, rolls=rolls)
     elif kind == TRIGGERED_WEAPON:
         distribution, tooltip_mean, texts = triggered_hit(readout, triggered[indexes[0]], caster, weapon)
     else:
@@ -688,6 +732,7 @@ def rank_hit(class_file: dict, rank_id: int, caster: CasterStats, target: Target
     full_readout = read_tooltip(records.dbc, rank_id, caster)
     readout = full_readout if learned is None else Readout(
         [value for value in full_readout.values if value.spell_id != learned], full_readout.unreadable)
+    description = records.field('Spell', rank_id, 'Description[enUS]') or ''
     composite = None
     if rank_id in class_file.get('weapon_school_hits', ()):
         if learned is not None:
@@ -695,6 +740,9 @@ def rank_hit(class_file: dict, rank_id: int, caster: CasterStats, target: Target
         readout = with_literal_weapon_percent(class_file, records, rank_id, facts.effects, readout)
         readout, composite = script_weapon_part(readout, facts.effects, weapon_attacker(records, rank_id, caster),
                                                 weapon_profile(class_file))
+        if composite is None:
+            composite = plain_school_weapon_part(readout, facts.effects, weapon_attacker(records, rank_id, caster),
+                                                 weapon_profile(class_file), description, rank_id)
         if composite is None:
             raise Unmodelled(f'{rank_id} is listed as a weapon and school hit, but its tooltip shows no weapon value')
     chosen = rank_hit_effect(class_file, rank_id, check)
@@ -719,7 +767,9 @@ def rank_hit(class_file: dict, rank_id: int, caster: CasterStats, target: Target
     if kind in PERIODIC_KINDS.values():
         shown = periodic_tick_readout(records, rank_id, caster, readout, indexes[0])
     modifiers = for_school(aura_modifiers(records, auras, class_file['level']), school_mask)
-    rolls = {} if kind in WEAPON_KINDS else rolled_values(records, rank_id, caster, shown, indexes)
+    flat_indexes = [index for index in indexes if facts.effects[index] in WEAPON_FLAT_EFFECTS]
+    rolls = (rolled_values(records, rank_id, caster, shown, flat_indexes) if kind == 'weapon'
+             else {} if kind in WEAPON_KINDS else rolled_values(records, rank_id, caster, shown, indexes))
     for index, amount in (flat or {}).items():
         if index not in rolls:
             raise Unmodelled(f'the block value term of {rank_id} effect {index} needs its rolled values')
@@ -728,11 +778,12 @@ def rank_hit(class_file: dict, rank_id: int, caster: CasterStats, target: Target
     attacker = weapon_attacker(records, hit_spell, caster)
     weapon_part = composite if learned is None else learned_weapon_part(full_readout, facts.effects, attacker,
                                                                         weapon_profile(class_file), learned)
+    plain_weapon = rank_id in class_file.get(PLAIN_WEAPON_HITS, ())
     model = expected_hit(shown, facts.effects, attacker, weapon_profile(class_file), mitigation,
                          aura_names=facts.aura_names, modifiers=modifiers, ticks=ticks, rolls=rolls,
                          triggered=triggered, records=records, rank_id=rank_id,
                          percent_before_flat=percent_before_flat, weapon_part=weapon_part,
-                         percent_part=percent_part)
+                         percent_part=percent_part, plain_weapon=plain_weapon, description=description)
     losses = {index: loss for index in indexes
               if kind in SCRIPT_HIT_KINDS and (loss := per_level_fraction(records, rank_id, index, caster.level))}
     if losses:
@@ -741,7 +792,8 @@ def rank_hit(class_file: dict, rank_id: int, caster: CasterStats, target: Target
                                   aura_names=facts.aura_names, modifiers=modifiers, ticks=ticks,
                                   rolls=engine_rolls(shown, indexes, rolls, losses), triggered=triggered,
                                   records=records, rank_id=rank_id, percent_before_flat=percent_before_flat,
-                                  weapon_part=weapon_part, percent_part=percent_part)
+                                  weapon_part=weapon_part, percent_part=percent_part,
+                                  plain_weapon=plain_weapon, description=description)
         except Unmodelled:
             return RankHit(model, readout, facts, school_mask, indexes, duration, hit_spell)
         terms = ', '.join(f'effect {index} loses {loss:.6g}' for index, loss in losses.items())
@@ -965,18 +1017,23 @@ def stated_hand_requirement(requirement: Mapping[str, int], hand: str | None) ->
     return {**requirement, 'AttributesEx3': requirement.get('AttributesEx3', 0) | REQUIRES_OFF_HAND_ATTRIBUTE_EX3}
 
 
-def flat_effect_points(records: Records, hit_spell: int, effect: int) -> int:
-    if records.field('Spell', hit_spell, f'EffectDieSides[{effect}]') != 1 \
-            or records.field('Spell', hit_spell, f'EffectRealPointsPerLevel[{effect}]') != 0:
-        raise Unmodelled(f'{hit_spell} normalized weapon damage effect {effect} needs one die side and no points per '
-                         f'level')
-    return records.field('Spell', hit_spell, f'EffectBasePoints[{effect}]') + 1
+def flat_effect_points(records: Records, hit_spell: int, effect: int, level: int) -> tuple[int, int]:
+    if records.field('Spell', hit_spell, f'EffectDieSides[{effect}]') != 1:
+        raise Unmodelled(f'{hit_spell} normalized weapon damage effect {effect} needs one die side')
+    term = int(calc_value_term(records, hit_spell, effect, level))
+    return records.field('Spell', hit_spell, f'EffectBasePoints[{effect}]') + 1 + term, term
+
+
+def flat_effect_text(effect: int, flat: int, term: int, level: int) -> str:
+    return f'effect {effect} flat {flat}' + (f' (per-level term {term} at level {level})' if term else '')
 
 
 def script_flat_then_percent_model(class_file: dict, records: Records, facts: RankFacts, hit_spell: int,
                                    readout: Readout, caster: CasterStats, target: TargetProfile,
                                    auras: Sequence[int], hand: str | None) -> HitModel:
-    flat_effect, percent_effect = [index for index, effect in enumerate(facts.effects) if effect in WEAPON_EFFECTS]
+    weapon_effects = {facts.effects[index]: index for index, effect in enumerate(facts.effects)
+                      if effect in WEAPON_EFFECTS}
+    flat_effect, percent_effect = weapon_effects[NORMALIZED_WEAPON_DMG], weapon_effects[WEAPON_PERCENT_DAMAGE]
     school_mask = records.field('Spell', hit_spell, 'SchoolMask')
     if not school_mask & PHYSICAL_SCHOOL_MASK or school_mask & ~PHYSICAL_SCHOOL_MASK:
         raise Unmodelled(f'{hit_spell} normalized weapon damage then weapon percent hit is read for a physical school '
@@ -986,7 +1043,7 @@ def script_flat_then_percent_model(class_file: dict, records: Records, facts: Ra
     weapon = weapon_profile(armed(class_file, requirement, hit_spell))
     if weapon is None:
         raise Unmodelled(f'{hit_spell} needs the weapon stats of its hand')
-    flat = flat_effect_points(records, hit_spell, flat_effect)
+    flat, term = flat_effect_points(records, hit_spell, flat_effect, caster.level)
     percent, texts = fixed_value(readout, percent_effect, 'percent')
     factor = OFF_HAND_DAMAGE_FACTOR if off_hand else 1.0
     bonus = weapon_attacker(records, hit_spell, caster).ap / ATTACK_POWER_PER_DPS * weapon.normalized_speed
@@ -994,16 +1051,22 @@ def script_flat_then_percent_model(class_file: dict, records: Records, facts: Ra
     roll = uniform(int(float32((weapon.min_damage + bonus) * factor)),
                    int(float32((weapon.max_damage + bonus) * factor)))
     used = applicable(for_school(aura_modifiers(records, auras, class_file['level']), school_mask), 'weapon')
-    hit = done(mapped(roll, lambda damage: int(float32((damage + passed) * percent / 100.0))), used)
+    average = factor * ((weapon.min_damage + weapon.max_damage) / 2 + bonus)
+    if percent_effect < flat_effect:
+        hit = done(mapped(roll, lambda damage: int(float32(damage * percent / 100.0)) + passed), used)
+        tooltip_mean = average * percent / 100.0 + passed
+        order = ('the percent before the flat (effect order, SpellEffects.cpp "Sequence is important")',)
+    else:
+        hit = done(mapped(roll, lambda damage: int(float32((damage + passed) * percent / 100.0))), used)
+        tooltip_mean = (average + passed) * percent / 100.0
+        order = ()
     landed = mitigated(hit, spell_mitigation(records, hit_spell, percent_effect, 'weapon', target, caster.level))
     mean, sigma = moments(landed)
     side = 'off-hand' if off_hand else 'main-hand'
     stated = (f'{side} stated by the tooltip',) if hand is not None else ()
-    return HitModel(kind='weapon', mean=mean, sigma=sigma,
-                    tooltip_mean=(factor * ((weapon.min_damage + weapon.max_damage) / 2 + bonus) + passed)
-                    * percent / 100.0,
-                    modifiers=used, displayed=(*ordered(readout, texts), f'effect {flat_effect} flat {flat}',
-                                                f'{side} weapon {weapon.item}', *stated))
+    return HitModel(kind='weapon', mean=mean, sigma=sigma, tooltip_mean=tooltip_mean, modifiers=used,
+                    displayed=(*ordered(readout, texts), flat_effect_text(flat_effect, flat, term, caster.level),
+                               *order, f'{side} weapon {weapon.item}', *stated))
 
 
 def script_normalized_percent_model(class_file: dict, records: Records, facts: RankFacts, hit_spell: int,
@@ -1021,8 +1084,10 @@ def script_normalized_percent_model(class_file: dict, records: Records, facts: R
         raise Unmodelled(f'a normalized weapon percent hit needs a weapon percent effect then a normalized weapon '
                          f'damage effect and no school damage effect, not effects {list(facts.effects)}')
     percent_effect, flat_effect = weapon_effects
-    if records.field('Spell', hit_spell, f'EffectBasePoints[{flat_effect}]') + 1 != 0:
-        raise Unmodelled(f'{hit_spell} normalized weapon damage effect {flat_effect} adds a flat value')
+    if records.field('Spell', hit_spell, f'EffectBasePoints[{flat_effect}]') + 1 != 0 \
+            or records.field('Spell', hit_spell, f'EffectRealPointsPerLevel[{flat_effect}]'):
+        return script_flat_then_percent_model(class_file, records, facts, hit_spell, readout, caster, target, auras,
+                                              hand)
     school_mask = records.field('Spell', hit_spell, 'SchoolMask')
     if not school_mask & PHYSICAL_SCHOOL_MASK or school_mask & ~PHYSICAL_SCHOOL_MASK:
         raise Unmodelled(f'{hit_spell} normalized weapon percent hit is read for a physical school only, not mask '
@@ -1304,6 +1369,8 @@ def base_mana_steps(class_file: dict, facts: RankFacts) -> list[dict]:
     if cost > base['value']:
         raise ValueError(f'{BASE_MANA_FIELD} {base["value"]} is below the cost {cost} of ManaCost '
                          f'{facts.mana_cost} + {facts.mana_cost_percentage}% of base mana')
+    if base['value'] <= 0:
+        return []
     return [{'action': 'set_power', 'actor': CASTER, 'power': POWER_MANA, 'value': base['value']}]
 
 
@@ -1382,7 +1449,8 @@ def hit_parts(class_file: dict, spell: ClassSpell, casts: int, rank_id: int | No
             wait_ms += gap_interval
         scenario = scenario_shell(armed_file, name, contract, steps)
         if target_kind == TARGET:
-            scenario['creatures'] = [creature_fixture(armed_file, cast_distance(records, rank_id))]
+            scenario['creatures'] = [creature_fixture(armed_file,
+                                                      cast_distance(records, rank_id, honour_min_range(armed_file)))]
         elif target_kind == ALLY:
             scenario['players'].append({**player_fixture(armed_file), 'id': ALLY})
         return [(timed(scenario, wait_ms), expectations)]
@@ -1449,7 +1517,8 @@ def hit_parts(class_file: dict, spell: ClassSpell, casts: int, rank_id: int | No
         titled = name if len(shares) == 1 else f'{name} part {part + 1} of {len(shares)}'
         scenario = scenario_shell(armed_file, titled, contract, steps)
         if hostile:
-            scenario['creatures'] = [creature_fixture(armed_file, cast_distance(records, rank_id))]
+            scenario['creatures'] = [creature_fixture(armed_file,
+                                                      cast_distance(records, rank_id, honour_min_range(armed_file)))]
         if location is not None:
             scenario['location'] = dict(location)
         if ally:

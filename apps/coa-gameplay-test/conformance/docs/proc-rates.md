@@ -8,7 +8,9 @@ A `procs` entry of the class file describes one proc aura:
 | `tooltip` | its `Description[enUS]`, copied verbatim from the client DBC |
 | `chance_token` | the `$h` or `$<id>h` token of the tooltip that shows the chance |
 | `trigger` | `{"action": "attack", "spell": 0}` for auto attacks, `{"action": "cast", "spell": <rank>}` for a cast at |
-| | `dummy`, with `"target": "ally"` for a cast at a second player, or `{"action": "taken_hit", "spell": <id>, |
+| | `dummy`, with `"target": "ally"` for a cast at a second player, with `"target": "self"` for a self cast (no explicit |
+| | target; the spell must name no enemy or ally target, and the trials are its completed casts `trial_casts` or the |
+| | landed hits of `trigger_lands_no_hit`, ADR 1425), or `{"action": "taken_hit", "spell": <id>, |
 | | "striker_entry": <entry>}`: a stationary striker casts `spell` at the caster (full health before every strike) and |
 | | each damage event of it on the caster is a trial; `baseline` runs the strikes before the learn (ADR 0710) |
 | | or `{"action": "avoided", "striker_entry", "swing_ms", "dodge", "parry", "strikers", "striker_auras"}`: dodged and |
@@ -20,6 +22,8 @@ A `procs` entry of the class file describes one proc aura:
 | | refreshes a charge of the trigger rank (`proc_spell`) instead of casting a spell |
 | `extra_event_terms` | further `{"metric", "spell"}` counts added to the events |
 | `events_exclude_trigger_casts` | the events count the trigger's own casts, so the completed player casts are removed |
+| | (the part's attempts less the trigger's refused casts); this holds when `proc_spell` is another spell that every |
+| | completed trigger cast casts once, and refused casts of `proc_spell` change nothing (ADR 1420) |
 | `events_per_proc` | the events in one proc |
 | `trial_readings` | readings of the trials, `{"name", "meaning", "adds", "minus_events", "trials_metric"}`, if the |
 | | text allows several; `"trials_metric": "spell_cast_count"` counts the completed trigger casts as the trials |
@@ -48,6 +52,12 @@ A `procs` entry of the class file describes one proc aura:
 | | set wields a two-handed one: part 1 first swings that main hand with the aura learned, then re-equips the own |
 | | weapon; any event in the control hits alerts, fewer landed hits than the baseline attempts are not judged (ADR 0751) |
 | `dummy_distance` | yd, 0 < d <= 100: the dummy's placement, for a ranged trigger that the melee default refuses as too close (ADR 0700); absent, the default |
+| `target_state_before_trials` | `{"wait_ms": 1000-5000}` for a `cast` trigger at the dummy in one stream |
+| | whose rank has a health `TargetAuraState` (2 below 20%, 13 below 35%): each part sets the dummy once to |
+| | `values.TARGET_HEALTH_FIXTURES` (15% or 30%) before its first trigger cast, baseline included, waits |
+| | `wait_ms` for `Unit::Update` to set the state (Unit.cpp:843-844), and reads `has_aura_state` on the dummy |
+| | then and after the last attempt; absent or unread at either read, the rate is `unmeasured`. The chance is |
+| | not forced. Refused for another trigger, a stream count above 1 or another state (ADR 1415, provisional) |
 | `status`, `reason` | `ambiguous_tooltip` or `unmodelled` for an entry without a scenario, and why |
 | `attempt_auras` | `{"spell", "stacks", "source"}` set before every cast of a `cast` trigger, for a fixture that keeps another |
 | | roll out of the trials (Blade Sermon 572548: Oath Chain at its cap, so Vindication grants no Oath: Vindication) |
@@ -497,6 +507,8 @@ source fails the part instead of being judged. Trials per attempt are the strike
 `learn: [<spell>, ...]` in the trigger (ADR 1261, provisional) lists precondition spells the caster learns before the engage in every part, for an avoidance the reference character lacks (Vengeance Is Mine 804822: Nether Disciple 560576 lets the caster parry, so a parry 100 entry reads the parry leg). The spells must be distinct positive ids other than the passive. An entry with a learn list is its own roll: its label ends in `learn <spell>` (`804822 proc_rate avoided learn 560576`) and it does not rename the entry without one. Absent, nothing changes.
 
 `miss_exclusion: {"min_share": s}` (ADR 1229, provisional; mentor D-252, D-253) needs `count_misses`. It reads the miss share m of the counted parts: under `s` the rate is `unmeasured`, otherwise expected x (1 - m), the rate of a server that ignores misses, must lie below the Wilson interval or the verdict is `alert`. Absent, nothing changes.
+
+`pause_before_reads: true` in the trigger (ADR 1315, provisional) pauses every striker with Stun aura `56` (3000 ms, same pattern as ADR 1303) before reading baseline counters, keeps strikers paused across learning the passive, unpauses (`stacks: 0`) at the start of the main swing window, and pauses them again after the final drain before guard, trial, attempt and event reads. Because the harness runs one step per world tick, pausing freezes all melee counters so `melee_attacks_taken` matches `dodged + parried + missed` atomically without weakening the ADR 1210 attack-balance void rule. The option requires instant/synchronous procs (pausing runs after `drain`, leaving no post-pause drain for missile or delayed procs) and is rejected at generate time when combined with `event_metric: "aura_stacks"` (`counts_stacks`, whose drain reads run before the pause). Absent or `false`, nothing changes.
 
 ### Caster streams (ADR 1048, provisional)
 
