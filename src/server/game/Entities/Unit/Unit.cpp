@@ -16,6 +16,7 @@
  */
 
 #include "Unit.h"
+#include "DungeonSpellReach.h"
 #include <string_view>
 #include "AbstractFollower.h"
 #include "AreaDefines.h"
@@ -1813,7 +1814,6 @@ void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 dama
 
                     // Calculate crit bonus (100% for melee/ranged spells)
                     int32 crit_bonus = damage;
-                    crit_bonus += damage;
 
                     // Apply SPELL_AURA_MOD_ATTACKER_RANGED_CRIT_DAMAGE or SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_DAMAGE
                     float crit_mod = 0.0f;
@@ -1823,22 +1823,28 @@ void Unit::CalculateSpellDamageTaken(SpellNonMeleeDamage* damageInfo, int32 dama
                         crit_mod += victim->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_DAMAGE);
 
                     // Increase crit damage from SPELL_AURA_MOD_CRIT_DAMAGE_BONUS
-                    crit_mod += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, spellInfo->GetSchoolMask());
+                    crit_mod += GetTotalCritDamageBonusAuraModifier(
+                        spellInfo->GetSchoolMask(), SpellDmgClass(spellInfo->DmgClass));
                     // Increase crit damage from SPELL_AURA_MOD_CRIT_PERCENT_VERSUS
                     crit_mod += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, crTypeMask);
                     crit_mod += GetAscensionConditionalCombatModifier(
                         victim, spellInfo, ASCENSION_CONDITIONAL_CRIT_DAMAGE);
 
                     if (crit_bonus != 0 && crit_mod != 0.0f)
+                    {
                         AddPct(crit_bonus, crit_mod);
-
-                    crit_bonus -= damage;
+                        if (crit_bonus < 0)
+                            crit_bonus = 0;
+                    }
 
                     // adds additional damage to critBonus (from talents)
                     if (Player* modOwner = GetSpellModOwner())
                         modOwner->ApplySpellMod(spellInfo->Id, SPELLMOD_CRIT_DAMAGE_BONUS, crit_bonus);
 
-                    damage = crit_bonus + damage;
+                    if (crit_bonus < 0)
+                        crit_bonus = 0;
+
+                    damage += crit_bonus;
                 }
 
                 // Spell weapon based damage CAN BE crit & blocked at same time
@@ -2105,9 +2111,10 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
                 damageInfo->HitInfo        |= HITINFO_CRITICALHIT;
                 damageInfo->TargetState     = VICTIMSTATE_HIT;
                 // Crit bonus calc
+                uint32 const crTypeMask = damageInfo->target->GetCreatureTypeMask();
                 for (uint8 i = 0; i < MAX_ITEM_PROTO_DAMAGES; ++i)
                 {
-                    damageInfo->damages[i].damage *= 2;
+                    int32 crit_bonus = int32(damageInfo->damages[i].damage);
 
                     float mod = 0.0f;
                     // Apply SPELL_AURA_MOD_ATTACKER_RANGED_CRIT_DAMAGE or SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_DAMAGE
@@ -2118,21 +2125,23 @@ void Unit::CalculateMeleeDamage(Unit* victim, CalcDamageInfo* damageInfo, Weapon
                     else
                     {
                         mod += damageInfo->target->GetTotalAuraModifier(SPELL_AURA_MOD_ATTACKER_MELEE_CRIT_DAMAGE);
-
-                        // Increase crit damage from SPELL_AURA_MOD_CRIT_DAMAGE_BONUS
-                        mod += (GetTotalAuraMultiplierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, damageInfo->damages[i].damageSchoolMask) - 1.0f) * 100;
                     }
 
-                    uint32 crTypeMask = damageInfo->target->GetCreatureTypeMask();
+                    // Increase crit damage from SPELL_AURA_MOD_CRIT_DAMAGE_BONUS
+                    mod += GetTotalCritDamageBonusAuraModifier(damageInfo->damages[i].damageSchoolMask, SPELL_DAMAGE_CLASS_MELEE);
 
                     // Increase crit damage from SPELL_AURA_MOD_CRIT_PERCENT_VERSUS
                     mod += GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, crTypeMask);
                     mod += GetAscensionConditionalCombatModifier(
                         damageInfo->target, nullptr, ASCENSION_CONDITIONAL_CRIT_DAMAGE);
-                    if (mod != 0)
+                    if (crit_bonus != 0 && mod != 0.0f)
                     {
-                        AddPct(damageInfo->damages[i].damage, mod);
+                        AddPct(crit_bonus, mod);
+                        if (crit_bonus < 0)
+                            crit_bonus = 0;
                     }
+
+                    damageInfo->damages[i].damage += uint32(crit_bonus);
                 }
                 break;
             }
@@ -3470,6 +3479,8 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
 
         // Modify dodge chance by attacker SPELL_AURA_MOD_COMBAT_RESULT_CHANCE
         dodge_chance += GetTotalAuraModifierByMiscValue(SPELL_AURA_MOD_COMBAT_RESULT_CHANCE, VICTIMSTATE_DODGE) * 100;
+        if (victim->IsPlayer() && HasAura(ResilientConstitution::Aura))
+            dodge_chance -= ResilientConstitution::MeleeAvoidanceReductionPct * 100;
         dodge_chance = int32 (float (dodge_chance) * GetTotalAuraMultiplier(SPELL_AURA_MOD_ENEMY_DODGE));
 
         tmp = dodge_chance;
@@ -3503,6 +3514,9 @@ MeleeHitOutcome Unit::RollMeleeOutcomeAgainst(Unit const* victim, WeaponAttackTy
             parry_chance -= int32(ToPlayer()->GetExpertiseDodgeOrParryReduction(attType) * 100);
         else
             parry_chance -= GetTotalAuraModifier(SPELL_AURA_MOD_EXPERTISE) * 25;
+
+        if (victim->IsPlayer() && HasAura(ResilientConstitution::Aura))
+            parry_chance -= ResilientConstitution::MeleeAvoidanceReductionPct * 100;
 
         if (victim->IsPlayer() || !(victim->ToCreature()->HasFlagsExtra(CREATURE_FLAG_EXTRA_NO_PARRY)))
         {
@@ -3974,6 +3988,8 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
             int32(victim->GetUnitDodgeChance() * 100.0f) - skillDiff * 4;
         // Reduce enemy dodge chance by SPELL_AURA_MOD_COMBAT_RESULT_CHANCE
         dodgeChance += GetTotalAuraModifierByMiscValue(SPELL_AURA_MOD_COMBAT_RESULT_CHANCE, VICTIMSTATE_DODGE) * 100;
+        if (victim->IsPlayer() && HasAura(ResilientConstitution::Aura))
+            dodgeChance -= ResilientConstitution::MeleeAvoidanceReductionPct * 100;
         dodgeChance = int32(float(dodgeChance) * GetTotalAuraMultiplier(SPELL_AURA_MOD_ENEMY_DODGE));
         // Reduce dodge chance by attacker expertise rating
         if (IsPlayer())
@@ -4003,6 +4019,9 @@ SpellMissInfo Unit::MeleeSpellHitResult(Unit* victim, SpellInfo const* spellInfo
             parryChance -= int32(ToPlayer()->GetExpertiseDodgeOrParryReduction(attType) * 100.0f);
         else
             parryChance -= GetTotalAuraModifier(SPELL_AURA_MOD_EXPERTISE) * 25;
+
+        if (victim->IsPlayer() && HasAura(ResilientConstitution::Aura))
+            parryChance -= ResilientConstitution::MeleeAvoidanceReductionPct * 100;
 
         // xinef: cant parry while casting or while stunned
         if (parryChance < 0 ||
@@ -4583,6 +4602,16 @@ int32 Unit::GetAscensionConditionalCombatModifier(Unit const* victim, SpellInfo 
                     aura->GetSpellInfo()->SpellFamilyName == uint32(getClass()) + 6 &&
                     aura->GetSpellInfo()->Dispel == DISPEL_DISEASE)
                     return true;
+        // Knight of Xoroth "against Burning targets" (30): any harmful Fire periodic damage or leech aura, any caster.
+        if (!creature && condition == 30 && getClass() == CLASS_FLESHWARDEN)
+        {
+            for (auto const& [key, application] : victim->GetAppliedAuras())
+                if (SpellInfo const* info = application->GetBase()->GetSpellInfo(); !application->IsPositive() &&
+                    (info->GetSchoolMask() & SPELL_SCHOOL_MASK_FIRE) &&
+                    (info->HasAura(SPELL_AURA_PERIODIC_DAMAGE) || info->HasAura(SPELL_AURA_PERIODIC_LEECH)))
+                    return true;
+            return false;
+        }
         return creature ? condition > 0 && (victim->GetCreatureTypeMask() & uint32(condition)) :
             victim->HasAscensionConditionalCombatState(condition);
     });
@@ -7276,6 +7305,19 @@ int32 Unit::GetTotalAuraModifierByMiscMask(AuraType auraType, uint32 miscMask) c
         if ((aurEff->GetMiscValue() & miscMask) != 0)
             return true;
         return false;
+    });
+}
+
+int32 Unit::GetTotalCritDamageBonusAuraModifier(uint32 schoolMask, SpellDmgClass dmgClass) const
+{
+    uint32 const dmgClassMask = uint32(dmgClass) < 32 ? (1u << uint32(dmgClass)) : 0u;
+    return GetTotalAuraModifier(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS,
+        [schoolMask, dmgClassMask](AuraEffect const* aurEff) -> bool
+    {
+        if ((aurEff->GetMiscValue() & schoolMask) == 0)
+            return false;
+        int32 const miscB = aurEff->GetMiscValueB();
+        return miscB == 0 || (uint32(miscB) & dmgClassMask) != 0;
     });
 }
 
@@ -10749,23 +10791,24 @@ float Unit::SpellTakenCritChance(Unit const* caster, SpellInfo const* spellProto
 uint32 Unit::SpellCriticalDamageBonus(Unit const* caster, SpellInfo const* spellProto, uint32 damage, Unit const* victim)
 {
     // Calculate critical bonus
-    int32 crit_bonus = damage;
+    int32 crit_bonus = 0;
     float crit_mod = 0.0f;
 
     switch (spellProto->DmgClass)
     {
         case SPELL_DAMAGE_CLASS_MELEE:                      // for melee based spells is 100%
         case SPELL_DAMAGE_CLASS_RANGED:
-            crit_bonus += damage;
+            crit_bonus = damage;
             break;
         default:
-            crit_bonus += damage / 2;                       // for spells is 50%
+            crit_bonus = damage / 2;                        // for spells is 50%
             break;
     }
 
     if (caster)
     {
-        crit_mod += caster->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_DAMAGE_BONUS, spellProto->GetSchoolMask());
+        crit_mod += caster->GetTotalCritDamageBonusAuraModifier(
+            spellProto->GetSchoolMask(), SpellDmgClass(spellProto->DmgClass));
 
         if (victim)
             crit_mod += caster->GetTotalAuraModifierByMiscMask(SPELL_AURA_MOD_CRIT_PERCENT_VERSUS, victim->GetCreatureTypeMask());
@@ -10774,18 +10817,21 @@ uint32 Unit::SpellCriticalDamageBonus(Unit const* caster, SpellInfo const* spell
             victim, spellProto, ASCENSION_CONDITIONAL_CRIT_DAMAGE);
 
         if (crit_bonus != 0 && crit_mod != 0.0f)
+        {
             AddPct(crit_bonus, crit_mod);
-
-        crit_bonus -= damage;
+            if (crit_bonus < 0)
+                crit_bonus = 0;
+        }
 
         // adds additional damage to critBonus (from talents)
         if (Player* modOwner = caster->GetSpellModOwner())
             modOwner->ApplySpellMod(spellProto->Id, SPELLMOD_CRIT_DAMAGE_BONUS, crit_bonus);
 
-        crit_bonus += damage;
+        if (crit_bonus < 0)
+            crit_bonus = 0;
     }
 
-    return crit_bonus;
+    return damage + crit_bonus;
 }
 
 uint32 Unit::SpellCriticalHealingBonus(Unit const* caster, SpellInfo const* spellProto, uint32 damage, Unit const* victim)
@@ -11127,6 +11173,9 @@ uint32 Unit::SpellHealingBonusTaken(Unit* caster, SpellInfo const* spellProto, u
         // No bonus healing for SPELL_DAMAGE_CLASS_NONE class spells by default
         if (spellProto->DmgClass == SPELL_DAMAGE_CLASS_NONE)
         {
+            if ((spellProto->HasAttribute(SPELL_ATTR6_IGNORE_HEALTH_MODIFIERS) || spellProto->HasAttribute(SPELL_ATTR0_CU_NO_POSITIVE_TAKEN_BONUS)) && TakenTotalMod > 1.0f)
+                TakenTotalMod = 1.0f;
+
             healamount = uint32(std::max((float(healamount) * TakenTotalMod), 0.0f));
             return healamount;
         }
@@ -13402,58 +13451,41 @@ void Unit::ApplyDiminishingAura(DiminishingGroup group, bool apply)
     }
 }
 
-float Unit::GetSpellMaxRangeForTarget(Unit const* target, SpellInfo const* spellInfo) const
+float Unit::GetSpellMaxRangeForTarget(Unit const* target, SpellInfo const* spellInfo,
+    SpellRangeEntry const* rangeOverride) const
 {
-    if (!spellInfo->RangeEntry)
-    {
-        return 0;
-    }
-
-    float bonus = IsPlayer() && spellInfo->DmgClass == SPELL_DAMAGE_CLASS_MELEE &&
-        spellInfo->RangeEntry->Flags == SPELL_RANGE_MELEE ?
-        ToPlayer()->GetMeleeAbilityRangeBonus() : 0.0f;
-    if (spellInfo->RangeEntry->RangeMax[1] == spellInfo->RangeEntry->RangeMax[0])
-    {
-        return spellInfo->GetMaxRange() + bonus;
-    }
-
-    if (!target)
-    {
-        return spellInfo->GetMaxRange(true) + bonus;
-    }
-
-    return spellInfo->GetMaxRange(!IsHostileTo(target)) + bonus;
-}
-
-float Unit::GetSpellMinRangeForTarget(Unit const* target, SpellInfo const* spellInfo) const
-{
-    if (!spellInfo->RangeEntry)
-    {
-        return 0;
-    }
-
-    float minRange = 0.0f;
-    if (spellInfo->RangeEntry->RangeMin[1] == spellInfo->RangeEntry->RangeMin[0])
-    {
-        minRange = spellInfo->GetMinRange();
-    }
-    else
-    {
-        minRange = spellInfo->GetMinRange(!IsHostileTo(target));
-    }
-
-    if (IgnoresSpellMinRange(spellInfo))
+    SpellRangeEntry const* range = rangeOverride ? rangeOverride : spellInfo->RangeEntry;
+    if (!range)
         return 0.0f;
 
-    return minRange;
+    float bonus = IsPlayer() && spellInfo->DmgClass == SPELL_DAMAGE_CLASS_MELEE && range->Flags == SPELL_RANGE_MELEE ?
+        ToPlayer()->GetMeleeAbilityRangeBonus() : 0.0f;
+    if (range->RangeMax[0] == range->RangeMax[1])
+        return range->RangeMax[0] + bonus;
+
+    return range->RangeMax[DungeonSpellReach::RangeSlot(this, target)] + bonus;
 }
 
-bool Unit::IgnoresSpellMinRange(SpellInfo const* spellInfo) const
+float Unit::GetSpellMinRangeForTarget(Unit const* target, SpellInfo const* spellInfo,
+    SpellRangeEntry const* rangeOverride) const
+{
+    SpellRangeEntry const* range = rangeOverride ? rangeOverride : spellInfo->RangeEntry;
+    if (!range || IgnoresSpellMinRange(spellInfo, rangeOverride))
+        return 0.0f;
+
+    if (range->RangeMin[0] == range->RangeMin[1])
+        return range->RangeMin[0];
+
+    return range->RangeMin[DungeonSpellReach::RangeSlot(this, target)];
+}
+
+bool Unit::IgnoresSpellMinRange(SpellInfo const* spellInfo, SpellRangeEntry const* rangeOverride) const
 {
     if (!spellInfo)
         return false;
 
-    bool const shotRange = spellInfo->RangeEntry && spellInfo->RangeEntry->Flags == SPELL_RANGE_RANGED;
+    SpellRangeEntry const* range = rangeOverride ? rangeOverride : spellInfo->RangeEntry;
+    bool const shotRange = range && range->Flags == SPELL_RANGE_RANGED;
     for (AuraEffect const* auraEffect : GetAuraEffectsByType(SPELL_AURA_ASCENSION_IGNORE_MIN_RANGE))
     {
         switch (auraEffect->GetMiscValue())

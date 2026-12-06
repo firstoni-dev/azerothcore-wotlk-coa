@@ -16,6 +16,8 @@
  */
 
 #include "AchievementMgr.h"
+#include "AscensionAsyncSaveBridge.h"
+#include "AscensionWorldBossMap.h"
 #include "AscensionQuestMarkers.h"
 #include "BattlefieldMgr.h"
 #include "CellImpl.h"
@@ -2079,6 +2081,9 @@ void Player::UpdateAreaDependentAuras(uint32 newArea)
 
 void Player::UpdateCorpseReclaimDelay()
 {
+    if (CoAIsWorldBossMap(GetMapId()))
+        return;
+
     bool pvp = m_ExtraFlags & PLAYER_EXTRA_PVP_DEATH;
 
     if ((pvp &&
@@ -2561,6 +2566,13 @@ void Player::UpdateAdditionalSaves(uint32 p_time)
     if (m_additionalSaveTimer > p_time)
     {
         m_additionalSaveTimer -= p_time;
+        return;
+    }
+
+    if (AscensionAsyncSaveBridge::HasAnyPending &&
+        AscensionAsyncSaveBridge::HasAnyPending(GetGUID().GetCounter()))
+    {
+        m_additionalSaveTimer = 250;
         return;
     }
 

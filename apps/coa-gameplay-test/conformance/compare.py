@@ -44,13 +44,14 @@ import control_excluded
 import hit_ratio_amounts
 import hit_ratio_avoided
 import hit_ratio_mean_ratio
+import hit_ratio_stat_slope
 import hit_ratio_versus
 import hit_ratio_void
 from expiry import BEHAVIOUR_EXPIRY, EXPIRY_KIND, combined_status, expiry_readings, fixture_note
 from hits import (CLOSED, HEAL, MEAN_HALF_WIDTH, SCHOOL_DAMAGE, UNMODELLED, WEAPON_FLAT_EFFECTS,
                   WEAPON_PERCENT_DAMAGE, Z_99, HitModel, Modifier, Unmodelled, magic_schools, measured_hit_model)
 from kinds import kind_judge, kind_pooled_judge
-from metric_delta_options import option_run, option_verdict
+from metric_delta_options import option_run, option_verdict, same_arm_ratio
 from mitigation import TargetProfile, expected_mitigation
 from observations import player_observations
 from tooltip_readings import player_tooltip_readings, reading_band, reading_for
@@ -60,12 +61,15 @@ from proc_critical import control_verdict as critical_control_verdict
 from proc_target_state import missing as target_state_missing
 from proc_stacks import (STACK_EVENTS, baseline_held as stack_baseline_held, capped as stack_capped,
                          part_offset as stack_part_offset)
-from procs import (AMBIGUOUS_TOOLTIP, CAST, CHANCE_KIND, DELTA_CHECK, DELTA_SANITY_FACTOR, PER_TRIGGER, PERCENT_KIND,
-                   PROC_CHECK, PROC_ENERGIZE_CHECK, chance_of, rate_band, residual_note, wilson_interval)
+from procs import (AMBIGUOUS_TOOLTIP, CAST, CHANCE_KIND, CHANCE_REDUCTION, DELTA_CHECK, DELTA_SANITY_FACTOR,
+                   PER_STACK_CHANCE, PER_TRIGGER, PERCENT_KIND, PROC_CHECK, PROC_ENERGIZE_CHECK, STRIKER_SPELL_TRIALS,
+                   TAKEN_HIT_BLOCK_GUARDS, UNBLOCKED_DAMAGE, VOLLEY_ICD, VOLLEY_RESIDUAL, chance_of, event_chance,
+                   logged_volley_odds, rate_band, residual_note, wilson_interval)
 from profile import (DBC_DIR, WEAPON_REQUIREMENT_FIELDS, armed, caster_stats_from, known_aura_label, probe_aura_label,
                      require_server_sha, server_requirement)
 from questions import (DATA_ISSUE, READINGS_QUESTION, SERVER_BEHAVIOUR, TEXT_QUESTION, TOOLTIP_VALUE, asked, cleaned,
                        questions, spell_name, write_questions)
+from short import scaled_manifest
 from stack import (ADDS, MEASURED, MELEE_SOURCE, MINIMUM_PASSES, MULTIPLIES, STACK_CHECKS, STACK_DPS, STACK_SOURCE,
                    TALENT_DELTA, TWO_SIDED_99, levers, mean_interval, ratio_interval, student_t_quantile)
 from tooltip import (PERMANENT_DURATION_MS, CasterStats, Displayed, ForcedPoints, Readout, Records, Tooltip,
@@ -170,7 +174,6 @@ PER_LEVEL_ROUNDING = 'per_level_rounding'
 PER_LEVEL_UNMODELLED = 'per-level truncation, engine computation not modelled'
 PER_LEVEL_TERM_TOLERANCE = 1e-3
 CRITICAL_DAMAGE_BASE = 1000
-DIRECT_CRIT_DAMAGE_AURA = 163
 DURATION_KIND = 'duration_ms'
 PASSIVE_METRIC = 'metric'
 STACKED_SAME = 'stacked_same'
@@ -1524,6 +1527,8 @@ def stated_chance(manifest: dict, run: Run, expectation: Expectation, tooltips: 
     if chance is None:
         return replace(base, measured=measured, explanation=f'the tooltip of {shown} no longer shows '
                                                             f'the chance token {expectation.displayed}')
+    if expectation.model.get(CHANCE_REDUCTION):
+        chance = event_chance(chance)
     for spell, token in expectation.model.get('chance_modifiers', ()):
         tooltip = expectation.model.get('chance_modifier_tooltips', {}).get(str(spell), spell)
         points = chance_of(tooltips.read(tooltip, caster).values, token, PERCENT_KIND)
@@ -1531,6 +1536,13 @@ def stated_chance(manifest: dict, run: Run, expectation: Expectation, tooltips: 
             return replace(base, measured=measured, explanation=f'the tooltip of {tooltip} no longer shows the '
                                                                 f'chance modifier token {token}')
         chance += points
+    per_stack = expectation.model.get(PER_STACK_CHANCE)
+    if per_stack:
+        points = chance_of(tooltips.read(per_stack['tooltip'], caster).values, per_stack['token'], PERCENT_KIND)
+        if points is None:
+            return replace(base, measured=measured, explanation=f'the tooltip of {per_stack["tooltip"]} no longer '
+                                                                f'shows the per-stack token {per_stack["token"]}')
+        chance = min(100.0, chance + points * per_stack['stacks'])
     if abs(chance - expectation.model['chance_pct']) > FLOAT_EPSILON:
         return replace(base, measured=measured, expected=chance / 100,
                        explanation=f'{expectation.displayed} shows {chance:g}%, generated as '
@@ -1608,7 +1620,7 @@ def proc_part_counts(per_part: list[tuple[dict[str, float], float]], model: dict
     counts = []
     for part_totals, offset in per_part:
         events = offset + sum(part_totals[label] for label in event_labels)
-        excluded = events if reading.get('minus_events') else 0.0
+        excluded = events * reading.get('minus_events_factor', 1) if reading.get('minus_events') else 0.0
         counts.append((events / model['events_per_proc'],
                        sum(part_totals[label] for label in reading['labels']) - excluded))
     return counts
@@ -1642,6 +1654,122 @@ def own_summons_judgement(base: Verdict, model: dict, own_summons: int, baseline
                        explanation=f'fewer than {own_summons} events per completed cast with the passive learned in '
                                    f'{len(short)} parts ({min(short):g} below the subtracted count)')
     return None
+
+
+def reduction_baseline_judgement(base: Verdict, baseline_trials: float | None,
+                                 baseline_events: float | None) -> Verdict | None:
+    if baseline_trials is None or baseline_trials <= 0:
+        return replace(base, status='unmeasured', expected=1.0,
+                       explanation='the baseline arm was not counted or held no trial, so the one event per trial '
+                                   'that the reduced chance applies to was not measured')
+    if baseline_events != baseline_trials:
+        return replace(base, measured=baseline_events / baseline_trials, expected=1.0,
+                       explanation=f'{baseline_events:g} events in {baseline_trials:g} baseline trials without the '
+                                   f'passive, not the one event per trial that the reduced chance applies to')
+    return None
+
+
+def striker_spell_unblocked(model: dict, values: dict[str, float]) -> str | None:
+    added = model.get(STRIKER_SPELL_TRIALS)
+    guard = added['guard'] if added else {}
+    if not guard:
+        return None
+    unblocked = values.get(guard[UNBLOCKED_DAMAGE])
+    if unblocked is None:
+        return f'no {added["spell"]} block guard read'
+    if unblocked > 0:
+        return f'{unblocked:g} unblocked damage events of {added["spell"]}: not every added trial was a blocked hit'
+    return None
+
+
+def taken_hit_block_fault(model: dict, values: dict[str, float]) -> str | None:
+    guards = model.get(TAKEN_HIT_BLOCK_GUARDS, [])
+    missing = [label for label in guards if values.get(label) is None]
+    if missing:
+        return f'no {", ".join(missing)} read'
+    nonzero = [f'{label} {values[label]:g}' for label in guards if values[label] != 0]
+    return f'{", ".join(nonzero)}, not 0: a trial was not a blocked hit of the strike' if nonzero else None
+
+
+def volley_deltas(run: Run, model: dict) -> list[tuple[float, float, bool]] | None:
+    marks = model[VOLLEY_ICD]['marks']
+    reads = [(run.values.get(mark['events']), run.values.get(mark['trials'])) for mark in marks]
+    if any(None in read for read in reads):
+        return None
+    return [(after[0] - before[0], after[1] - before[1], mark['inside'])
+            for before, after, mark in zip(reads, reads[1:], marks[1:])]
+
+
+def judge_proc_volley(manifest: dict, parts: list[ProcPart], tooltips: TooltipSource, base: Verdict) -> Verdict:
+    _, first_run, expectation = parts[0]
+    model = expectation.model
+    volley = model[VOLLEY_ICD]
+    strikes = volley['strikes']
+    if len(parts) != model['parts']:
+        return replace(base, status='unmeasured', explanation=f'{len(parts)} of {model["parts"]} volley parts ran')
+    deltas, unmeasured, without_aura = [], [], []
+    for _, run, part in parts:
+        aura = run.values.get(part.model['measurements']['aura'])
+        part_deltas = volley_deltas(run, part.model)
+        if aura is None or part_deltas is None:
+            unmeasured.append(f'{run.key} ({run.status}: {run.message})')
+        elif taken_hit_block_fault(part.model, run.values):
+            unmeasured.append(f'{run.key} ({taken_hit_block_fault(part.model, run.values)})')
+        elif aura <= 0:
+            without_aura.append(run.key)
+        else:
+            deltas += part_deltas
+    if unmeasured or without_aura:
+        reasons = ([f'no volley measurements or not all blocked hits in {", ".join(unmeasured)}'] if unmeasured
+                   else []) + ([f'aura {expectation.spell_id} absent in {", ".join(without_aura)}'] if without_aura
+                               else [])
+        return replace(base, status='unmeasured', explanation='; '.join(reasons))
+    odds = {'all_at_most_one': volley['all_at_most_one'], 'silent': volley['silent']}
+    if volley.get('logged_trials'):
+        foreign = [index for index, (_, trials, _) in enumerate(deltas, start=1)
+                   if not 0 <= trials <= strikes or not float(trials).is_integer()]
+        if foreign:
+            return replace(base, status='unmeasured',
+                           explanation=f'{len(foreign)} of {len(deltas)} volleys logged a trial count outside 0 to '
+                                       f'{strikes} whole strikes (first: volley read {foreign[0]})')
+        odds = logged_volley_odds(expectation.model['chance_pct'], [trials for _, trials, _ in deltas])
+        logged = sum(trials for _, trials, _ in deltas)
+        if odds['all_at_most_one'] >= VOLLEY_RESIDUAL or odds['silent'] >= VOLLEY_RESIDUAL:
+            return replace(base, status='unmeasured',
+                           explanation=f'the {len(deltas)} volleys logged {logged:g} of {strikes * len(deltas)} '
+                                       f'trials, which leaves P(every volley <= 1 | no cooldown) = '
+                                       f'{odds["all_at_most_one"]:.3g} and P(no event) = {odds["silent"]:.3g}; both '
+                                       f'must be under {VOLLEY_RESIDUAL:g}')
+    else:
+        short = [index for index, (_, trials, _) in enumerate(deltas, start=1) if trials != strikes]
+        if short:
+            return replace(base, status='unmeasured',
+                           explanation=f'{len(short)} of {len(deltas)} volleys did not log {strikes} trials (first: '
+                                       f'volley read {short[0]}), so not every strike rolled inside its volley')
+    events = [count for count, _, _ in deltas]
+    measured = max(events)
+    counts = Counter(events)
+    histogram = ', '.join(f'{count:g}: {counts[count]}' for count in sorted(counts))
+    refused = [index for index, ((first, _, _), (second, _, inside)) in enumerate(zip(deltas, deltas[1:]), start=1)
+               if inside and first >= 1 and second > 0]
+    with_one = counts.get(1.0, 0)
+    trials_text = (f'{sum(trials for _, trials, _ in deltas):g} logged trials of {strikes} strikes each'
+                   if volley.get('logged_trials') else f'{strikes} strikes')
+    notes = (f'events per volley {histogram} over {len(deltas)} volleys of {trials_text}; P(every volley <= 1 | no '
+             f'cooldown) = {odds["all_at_most_one"]:.3g}, P(no event) = {odds["silent"]:.3g}')
+    chance = stated_chance(manifest, first_run, expectation, tooltips, base, measured)
+    if isinstance(chance, Verdict):
+        return chance
+    if measured > 1 or refused or not with_one or any(not float(count).is_integer() for count in events):
+        why = ('a volley gave more than 1 event' if measured > 1 else
+               f'{len(refused)} volleys inside the cooldown after an event gave an event' if refused else
+               'no volley gave an event' if not with_one else 'a volley gave a part of an event')
+        return replace(base, status='alert', measured=measured, expected=1.0,
+                       explanation=f'{why}; {notes}; {expectation.displayed} shows {chance:g}%; {expectation.rule}')
+    return replace(base, status='ok', measured=measured, expected=1.0,
+                   explanation=f'no volley gave more than 1 event and {with_one} gave 1'
+                               + (', none inside the cooldown after an event' if volley['inside_ms'] else '')
+                               + f'; {notes}; {expectation.displayed} shows {chance:g}%; {expectation.rule}')
 
 
 def heal_spoiled(guards: dict[str, str], run: Run) -> str:
@@ -1691,6 +1819,8 @@ def judge_proc(manifest: dict, parts: list[ProcPart], tooltips: TooltipSource) -
         first_run = parts[0][1]
     if model.get(PER_TRIGGER):
         return judge_proc_per_trigger(manifest, parts, tooltips, base)
+    if model.get(VOLLEY_ICD):
+        return judge_proc_volley(manifest, parts, tooltips, base)
     labels = model['measurements']
     readings = proc_readings(model)
     event_labels = model.get('event_labels') or [labels['events']]
@@ -1705,7 +1835,7 @@ def judge_proc(manifest: dict, parts: list[ProcPart], tooltips: TooltipSource) -
     totals = dict.fromkeys(wanted[1:], 0.0)
     events = 0.0
     counted, without_aura, unmeasured, reasons, ungranted, spoiled = [], [], [], [], [], []
-    imbalanced, stateless = [], []
+    imbalanced, stateless, unblocked = [], [], []
     granted = 0
     per_part: list[tuple[dict[str, float], float]] = []
     baseline_trials = baseline_events = None
@@ -1737,6 +1867,10 @@ def judge_proc(manifest: dict, parts: list[ProcPart], tooltips: TooltipSource) -
                               f'so a capped gain was not read)')
         elif heal_guards and heal_spoiled(heal_guards, run):
             spoiled.append(f'{run.key} ({heal_spoiled(heal_guards, run)})')
+        elif striker_spell_unblocked(part.model, run.values):
+            unblocked.append(f'{run.key} ({striker_spell_unblocked(part.model, run.values)})')
+        elif taken_hit_block_fault(part.model, run.values):
+            unblocked.append(f'{run.key} ({taken_hit_block_fault(part.model, run.values)})')
         elif target_state_missing(part.model, run.values):
             stateless.append(f'{run.key} ({target_state_missing(part.model, run.values)})')
         elif balance and attack_imbalance(balance, run.values):
@@ -1779,6 +1913,10 @@ def judge_proc(manifest: dict, parts: list[ProcPart], tooltips: TooltipSource) -
                        explanation=f'not every heal of the trigger was an effective heal on the ally in '
                                    f'{", ".join(spoiled)}: the trials would hold heals that never roll, so the proc '
                                    f'rate is not judged')
+    if unblocked:
+        return replace(base, status='unmeasured', expected=0.0,
+                       explanation=f'the striker trials were not all blocked hits in '
+                                   f'{", ".join(unblocked)}, so the proc rate is not judged')
     if stateless:
         return replace(base, status='unmeasured', expected=0.0,
                        explanation=f'the dummy did not hold the trigger\'s health state through the trials in '
@@ -1814,6 +1952,12 @@ def judge_proc(manifest: dict, parts: list[ProcPart], tooltips: TooltipSource) -
         if unexplained:
             return unexplained
         baseline_events = 0.0
+    reduction = model.get(CHANCE_REDUCTION, False)
+    if reduction:
+        unexplained = reduction_baseline_judgement(base, baseline_trials, baseline_events)
+        if unexplained:
+            return unexplained
+        baseline_events = 0.0
     if no_hit and baseline_trials is not None and not baseline_events and baseline_trials <= 0:
         return replace(base, status='insufficient_trials', measured=0.0, expected=0.0,
                        explanation='no landed hit of the added spells in the baseline arm, so its no-event control '
@@ -1828,7 +1972,10 @@ def judge_proc(manifest: dict, parts: list[ProcPart], tooltips: TooltipSource) -
     trials = sum(totals[label] for label in readings[0]['labels']) if no_hit else totals[labels['trials']]
     notes = f'{len(counted)} of {model["parts"]} parts'
     if without_aura:
-        notes += f'; aura {expectation.spell_id} absent in {", ".join(without_aura)}'
+        presence = model.get('presence_read')
+        absent = (f'minion {presence["entry"]} without {presence["spell"]}' if presence
+                  else f'aura {expectation.spell_id} absent')
+        notes += f'; {absent} in {", ".join(without_aura)}'
     if unmeasured:
         notes += f'; no proc measurements in {", ".join(unmeasured)}'
     if reasons:
@@ -1846,7 +1993,7 @@ def judge_proc(manifest: dict, parts: list[ProcPart], tooltips: TooltipSource) -
     expected = chance / 100
     judged = []
     for reading in readings:
-        excluded = events if reading.get('minus_events') else 0.0
+        excluded = events * reading.get('minus_events_factor', 1) if reading.get('minus_events') else 0.0
         reading_trials = sum(totals[label] for label in reading['labels']) - excluded
         part_rates = proc_part_counts(per_part, model, event_labels, reading)
         residual = model.get('residual')
@@ -1884,6 +2031,9 @@ def judge_proc(manifest: dict, parts: list[ProcPart], tooltips: TooltipSource) -
     elif own_summons:
         readings_text += (f'; exactly {own_summons} events per completed cast in the {baseline_trials:g} baseline '
                           f'casts without the passive, {own_summons} per completed cast subtracted from the events')
+    elif reduction:
+        readings_text += (f'; exactly one event per trial in the {baseline_trials:g} baseline trials without the '
+                          f'passive')
     elif baseline_trials is not None:
         readings_text += f'; no event in {baseline_trials:g} baseline trials without the passive'
     lead = 'the readings of the trials disagree; ' if len(statuses) > 1 else ''
@@ -3192,8 +3342,6 @@ def delta_readings(manifest: dict, run: Run, model: dict, before: float, value: 
     if relation == 'haste':
         return [DeltaReading('divides', before * 100 / (100 + value) - before, f'after = before / (1 {value:+g}%)')]
     if relation == 'crit_damage':
-        if model.get('aura') == DIRECT_CRIT_DAMAGE_AURA:
-            return [DeltaReading('whole', before * value / 100, f'the whole critical hit x (1 {value:+g}%)')]
         return [DeltaReading('bonus', (before - CRITICAL_DAMAGE_BASE) * value / 100,
                              f'the critical bonus above the fixed base {CRITICAL_DAMAGE_BASE} x (1 {value:+g}%)')]
     if relation == 'composition':
@@ -3843,6 +3991,11 @@ def behaviour_trigger_verdict(base: Verdict, run: Run, model: dict) -> Verdict:
     return replace(base, status=status, measured=with_delta, expected=expected, explanation=explanation)
 
 
+def same_arm_ratio_pooled_verdict(base: Verdict, runs: list[Run], model: dict) -> Verdict:
+    return same_arm_ratio.pooled_verdict(base, [behaviour_metric_delta_verdict(base, run, model) for run in runs],
+                                         model[same_arm_ratio.NAME])
+
+
 def behaviour_metric_delta_verdict(base: Verdict, run: Run, model: dict) -> Verdict:
     run = option_run(run, model)
     verdict = option_verdict(forced_or_plain_metric_delta_verdict(base, run, model), run, model)
@@ -4390,25 +4543,30 @@ def behaviour_oath_consumption_verdict(base: Verdict, run: Run, model: dict) -> 
         other_alone, both, other_stacks = (other_values['other_alone_label'], other_values['both_label'],
                                            other_values['other_stacks_label'])
         other_delta = other_alone - before
-        if model['relation'] == 'ratio':
+        combine = model.get('combine', 'multiplicative')
+        if model['relation'] == 'ratio' and combine == 'multiplicative':
             expected_both = after * other_alone / before if before else before
             combine_why = (f'both Oaths\' own ratio multipliers over the no-Oath baseline compound '
                            f'({after:g}/{before:g} * {other_alone:g}/{before:g})')
         else:
             expected_both = before + delta + other_delta
-            combine_why = 'both Oaths\' own flat deltas over the no-Oath baseline sum'
+            combine_why = (
+                'both Oaths\' own ratio deltas over the no-Oath baseline add'
+                if model['relation'] == 'ratio'
+                else 'both Oaths\' own flat deltas over the no-Oath baseline sum')
         expected_both_delta = expected_both - before
         both_delta = both - before
         margin = margin_of(expected_both_delta)
         both_status = banded_status(both_delta, expected_both_delta - margin, expected_both_delta + margin,
                                     expected_both_delta)
         if both_status == 'alert':
+            combine_detail = (': "for each consumed" is not additive across distinct Oaths '
+                              if model['relation'] == 'ratio' and combine == 'multiplicative' else ' ')
             verdict = replace(verdict, status='alert', measured=both_delta, expected=expected_both_delta,
                               explanation=verdict.explanation +
                               f'; holding both {model["oath_spell"]} and {model["other_oath_spell"]} together '
                               f'measured {model["metric"]} delta {both_delta:+g}, not what {combine_why} predicts '
-                              f'({expected_both_delta:+g}): "for each consumed" is not additive across distinct '
-                              f'Oaths ({model["quote"]!r})')
+                              f'({expected_both_delta:+g}){combine_detail}({model["quote"]!r})')
         elif both_status == 'tolerated' and verdict.status == 'ok':
             verdict = replace(verdict, status='tolerated', measured=both_delta, expected=expected_both_delta,
                               explanation=verdict.explanation +
@@ -5072,10 +5230,9 @@ def hit_ratio_paired_series(run: Run, pairs: list[list[list[str]]]) -> tuple[lis
     return totals, counts
 
 
-def stated_bonus_of_ratio(ratio: float, parts: list[float]) -> float:
+def stated_bonus_of_ratio(ratio: float, parts: list[float], additive: bool = False) -> float:
     def ratio_of(bonus: float) -> float:
-        return math.prod(1 + part * (1 + bonus / 100) / 100 for part in parts) / math.prod(1 + part / 100
-                                                                                           for part in parts)
+        return stated_ratio(bonus, tuple(parts), False, additive)
     low, high = -100.0, 1000.0
     for _ in range(200):
         middle = (low + high) / 2
@@ -5085,11 +5242,12 @@ def stated_bonus_of_ratio(ratio: float, parts: list[float]) -> float:
 
 def stated_bonus(bonus: Bonus, stated: dict) -> Bonus:
     parts = stated['parts']
-    measured = stated_bonus_of_ratio(1 + bonus.measured / 100, parts)
+    additive = bool(stated.get('additive', False))
+    measured = stated_bonus_of_ratio(1 + bonus.measured / 100, parts, additive)
     if not math.isfinite(bonus.half):
         return Bonus(measured, math.inf, float(stated['bonus']), bonus.trials)
-    low = stated_bonus_of_ratio(1 + (bonus.measured - bonus.half) / 100, parts)
-    high = stated_bonus_of_ratio(1 + (bonus.measured + bonus.half) / 100, parts)
+    low = stated_bonus_of_ratio(1 + (bonus.measured - bonus.half) / 100, parts, additive)
+    high = stated_bonus_of_ratio(1 + (bonus.measured + bonus.half) / 100, parts, additive)
     return Bonus(measured, max(measured - low, high - measured), float(stated['bonus']), bonus.trials)
 
 
@@ -5113,14 +5271,15 @@ def first_bonus_where(holds: Callable[[float], bool]) -> float:
 def engine_step_reading(bonus: Bonus, stated: dict) -> EngineStepReading:
     parts = tuple(float(part) for part in stated['parts'])
     expected = float(stated['bonus'])
-    ratio_of = lambda value: stated_ratio(value, parts, True)
+    additive = bool(stated.get('additive', False))
+    ratio_of = lambda value: stated_ratio(value, parts, True, additive)
     amounts = lambda value: [engine_amount(part * (1 + value / 100)) for part in parts]
     reaching = lambda low, high: (first_bonus_where(lambda value: ratio_of(value) >= low - FLOAT_EPSILON),
                                   first_bonus_where(lambda value: ratio_of(value) > high + FLOAT_EPSILON))
     stated_level = ratio_of(expected)
     stated_amounts = amounts(expected)
     passes = reaching(stated_level, stated_level)
-    continuous = stated_bonus_of_ratio(1 + bonus.measured / 100, list(parts))
+    continuous = stated_bonus_of_ratio(1 + bonus.measured / 100, list(parts), additive)
     stated_text = (f'the engine computation at the stated {expected:g}% gives the amounts {stated_amounts} on the '
                    f'parts {list(parts)}, which a bonus from {passes[0]:.4g}% to {passes[1]:.4g}% gives; only that '
                    f'step passes')
@@ -5197,6 +5356,11 @@ def behaviour_hit_ratio_verdict(base: Verdict, run: Run | list[Run], model: dict
         absent = hit_ratio_amounts.absent(runs, model[hit_ratio_amounts.NAME])
         if absent:
             return replace(base, status='unmeasured', explanation=f'not judged: {absent}')
+    slope = model.get(hit_ratio_stat_slope.NAME)
+    if slope:
+        slope_values = hit_ratio_stat_slope.arm_values(runs, slope)
+        if isinstance(slope_values, str):
+            return replace(base, status='unmeasured', explanation=f'not judged: {slope_values}')
     scale = 100.0 if model.get('rate') else 1.0
     between_parts = len(runs) >= MINIMUM_BETWEEN_PARTS and bool(model.get('rate'))
     series = {}
@@ -5259,6 +5423,8 @@ def behaviour_hit_ratio_verdict(base: Verdict, run: Run | list[Run], model: dict
     control, treatment = (per_event_sample(*series[arm]) for arm in ('control', 'treatment'))
     flat = model.get('expected_delta')
     scaled = ''
+    if slope:
+        flat = hit_ratio_stat_slope.expected_delta(slope, slope_values)
     if versus:
         flat = versus_flat / versus_hits if versus_hits else None
         if flat is None:
@@ -5284,6 +5450,8 @@ def behaviour_hit_ratio_verdict(base: Verdict, run: Run | list[Run], model: dict
                  else bonus_of(treatment, control, float(model['expected_bonus'])))
     except ValueError as error:
         return replace(base, status='unmeasured', explanation=f'not judged: {error}')
+    if slope:
+        scaled += hit_ratio_stat_slope.text(slope, slope_values, bonus)
     stated = model.get('stated')
     stepped = stated and flat is None and stated.get('truncated') and (
         engine_amount_band_reading(bonus, stated) if stated.get('band') else engine_step_reading(bonus, stated))
@@ -5645,7 +5813,7 @@ def crit_rate_hits_needed(control: tuple[float, float], treatment: tuple[float, 
     return math.ceil(Z_99 ** 2 * spread / (band / 100) ** 2)
 
 
-def behaviour_crit_rate_verdict(base: Verdict, run: Run, model: dict) -> Verdict:
+def crit_rate_run_counts(base: Verdict, run: Run, model: dict, part: str = '') -> dict | Verdict:
     counted = {}
     for arm, marks in model['reads'].items():
         found = []
@@ -5657,7 +5825,7 @@ def behaviour_crit_rate_verdict(base: Verdict, run: Run, model: dict) -> Verdict
             found.append(end - start)
         if found[0] < model['minimum_hits']:
             return replace(base, status='insufficient_trials',
-                           explanation=f'{arm}: {found[0]:g} landed hits, fewer than {model["minimum_hits"]}')
+                           explanation=f'{part}{arm}: {found[0]:g} landed hits, fewer than {model["minimum_hits"]}')
         counted[arm] = (found[0], found[1])
     for arm, labels in (model.get('knows') or {}).items():
         for spell, label in labels.items():
@@ -5666,8 +5834,32 @@ def behaviour_crit_rate_verdict(base: Verdict, run: Run, model: dict) -> Verdict
                 return replace(base, explanation=missing_measurement(run, label))
             if known != (spell in model['learned'][arm]):
                 return replace(base, status='unmeasured',
-                               explanation=f'{arm} arm: knows_spell {spell} reads {known:g}, against '
+                               explanation=f'{part}{arm} arm: knows_spell {spell} reads {known:g}, against '
                                            f'{int(spell in model["learned"][arm])} for its arm-learned spells')
+    return counted
+
+
+def behaviour_crit_rate_pooled_verdict(base: Verdict, runs: list[Run], model: dict) -> Verdict:
+    counted = {}
+    for index, run in enumerate(runs):
+        found = crit_rate_run_counts(base, run, model, f'part {index + 1}: ' if len(runs) > 1 else '')
+        if isinstance(found, Verdict):
+            return found
+        for arm, (hits, crits) in found.items():
+            summed = counted.get(arm, (0, 0))
+            counted[arm] = (summed[0] + hits, summed[1] + crits)
+    verdict = crit_rate_counted_verdict(base, counted, model)
+    if len(runs) == 1:
+        return verdict
+    return replace(verdict, explanation=f'{verdict.explanation}; {len(runs)} parts summed per arm before the judge',
+                   detail={**(verdict.detail or {}), 'parts': len(runs)})
+
+
+def behaviour_crit_rate_verdict(base: Verdict, run: Run, model: dict) -> Verdict:
+    return behaviour_crit_rate_pooled_verdict(base, [run], model)
+
+
+def crit_rate_counted_verdict(base: Verdict, counted: dict, model: dict) -> Verdict:
     control, treatment = counted['control'], counted['treatment']
     if 'treatment_share' in model:
         return crit_rate_share_verdict(base, control, treatment, float(model['treatment_share']))
@@ -6490,17 +6682,18 @@ def rule_only_labels(manifest: dict) -> set[str]:
     return {label for label, only in found.items() if only}
 
 
-POOLED_CHECKS = frozenset({BEHAVIOUR_HIT_RATIO, BEHAVIOUR_TAKEN_HIT})
+POOLED_CHECKS = frozenset({BEHAVIOUR_HIT_RATIO, BEHAVIOUR_TAKEN_HIT, BEHAVIOUR_CRIT_RATE})
 
 
 def pooled_parts(check: str, model: dict | None) -> bool:
     model = model or {}
-    return model.get('parts', 1) > 1 and (check in POOLED_CHECKS or kind_pooled_judge(model.get('kind')) is not None)
+    return model.get('parts', 1) > 1 and (check in POOLED_CHECKS or kind_pooled_judge(model.get('kind')) is not None
+                                          or check == BEHAVIOUR_METRIC_DELTA and same_arm_ratio.pooled(model))
 
 
 def evaluate(manifest_path: Path, results_dir: Path, *, tooltips: TooltipSource | None = None,
              hit_model: HitModelSource | None = None, build: str | None = None) -> Comparison:
-    manifest = json.loads(Path(manifest_path).read_text(encoding='utf-8'))
+    manifest = scaled_manifest(json.loads(Path(manifest_path).read_text(encoding='utf-8')))
     if 'spell_dbc_sha256' in manifest:
         require_server_sha(manifest['spell_dbc_sha256'], str(manifest_path))
     runs, missing = load_runs(manifest, Path(results_dir))
@@ -6581,7 +6774,9 @@ def evaluate(manifest_path: Path, results_dir: Path, *, tooltips: TooltipSource 
                        expectation.check)
         present = [run for _, run, _ in parts if run is not None]
         kind_pooled = kind_pooled_judge((expectation.model or {}).get('kind'))
-        pooled_judge = (behaviour_hit_ratio_verdict if expectation.check == BEHAVIOUR_HIT_RATIO
+        pooled_judge = (same_arm_ratio_pooled_verdict if same_arm_ratio.pooled(expectation.model)
+                        else behaviour_hit_ratio_verdict if expectation.check == BEHAVIOUR_HIT_RATIO
+                        else behaviour_crit_rate_pooled_verdict if expectation.check == BEHAVIOUR_CRIT_RATE
                         else kind_pooled if kind_pooled
                         else behaviour_taken_rate_verdict)
         verdict = (pooled_judge(base, present, expectation.model)

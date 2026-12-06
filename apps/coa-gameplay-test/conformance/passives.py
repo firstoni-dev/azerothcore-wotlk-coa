@@ -12,11 +12,13 @@ from stack import class_mask, family_flags
 from tooltip import COLOR_CODE, Displayed, Records, Unreadable, read_tooltip
 from triggers import (COOLDOWN_DELTA_KIND, DURATION_DELTA_KIND, cooldown_label, duration_label,
                       shares_cooldown_aura, trigger_label)
-from values import EFFECT_KINDS, EFFECTS, TARGET, Expectation, armed_for, dataset, facts_of, structure_stats
+from values import (EFFECT_KINDS, EFFECTS, TARGET, Expectation, armed_for, dataset, disabled_foreign_effects,
+                    facts_of, structure_stats)
 
 UNMODELLED = 'unmodelled: '
 CLOSED = 'closed: '
 ALIASED_REASON_MARKER = ' reused from effect '
+REMOVED_EFFECT = 'effect a class contract removes (removed_own_effects)'
 UNKNOWN = 'unknown'
 SCRIPTED = 'P6'
 EFFECT_DUMMY = 3
@@ -35,6 +37,7 @@ SCHOOL_DAMAGE_EFFECT = 2
 HEAL_EFFECT = 10
 VERSUS_AURA_STATE = 303
 DAMAGE_DONE_PERCENT = 79
+CRIT_DAMAGE_BONUS_AURA = 163
 PARRY_CHANCE = 'parry_chance'
 STAT_METRIC = 'stat'
 STAT_EXACT_METRIC = 'stat_exact'
@@ -92,6 +95,7 @@ BEHAVIOUR_LABELS = {
     'health_ratio': lambda entry: [f"{entry['spell']} {pct} behaviour_ratio" for pct, _ in entry['levels']],
     'crit_guarantee': lambda entry: [f"{entry['spell']} behaviour_crit_guarantee {entry['trial_spell']}"],
     'aura_grant': lambda entry: [f"{entry['spell']} behaviour_aura_grant"],
+    'group_stack_cap': lambda entry: [f"{entry['spell']} behaviour_group_stack_cap"],
     'oath_consumption': lambda entry: [f"{entry['spell']} behaviour_oath_consumption"],
     'oath_consumption_removal': lambda entry: [f"{entry['spell']} behaviour_oath_consumption_removal"],
     'internal_cooldown_gate': lambda entry: [f"{entry['spell']} behaviour_internal_cooldown_gate"],
@@ -655,6 +659,11 @@ def effect_note(class_file: dict, spell_ids: set[int], effect: int) -> str | Non
     return entry['reason'] if entry else None
 
 
+def effect_removed(class_file: dict, spell_ids: set[int], effect: int) -> bool:
+    return any(entry['spell'] in spell_ids and entry['effect'] == effect
+               for entry in class_file.get('removed_own_effects', []))
+
+
 def effect_unmodelled(class_file: dict, spell_ids: set[int], effect: int) -> str | None:
     entry = next((entry for entry in class_file.get('unmodelled_effects', [])
                  if entry['spell'] in spell_ids and entry['effect'] == effect), None)
@@ -783,6 +792,8 @@ def classify(class_file: dict, records: Records, spell_id: int, rank_id: int, ef
         plans, reason = (), CLOSED + str(closed)
     except NotModelled as error:
         plans, reason = (), UNMODELLED + str(error)
+    if plans and effect_removed(class_file, {spell_id, rank_id}, effect):
+        plans, reason = (), UNMODELLED + REMOVED_EFFECT
     if not reason:
         reason = alias_reason
     if reason.startswith(UNMODELLED):
@@ -839,17 +850,32 @@ def reference_school_mask(effect: PassiveEffect) -> int:
     return effect.misc or ALL_SCHOOLS_MASK
 
 
-def reference_spell(class_file: dict, records: Records, metric: str, school_mask: int) -> int:
+def reference_dmg_class_mask(effect: PassiveEffect) -> int:
+    return effect.misc_b if effect.aura == CRIT_DAMAGE_BONUS_AURA else 0
+
+
+def reference_spell(class_file: dict, records: Records, metric: str, school_mask: int,
+                    dmg_class_mask: int = 0) -> int:
     kind = REFERENCE_KINDS[metric]
     dbc_dir = Path(class_file.get('dbc_dir', DBC_DIR))
+
+    def matches_dmg_class(rank_id: int) -> bool:
+        if not dmg_class_mask:
+            return True
+        dmg_class = records.field('Spell', rank_id, 'DmgClass')
+        return 0 <= dmg_class < 32 and bool((1 << dmg_class) & dmg_class_mask)
+
     for rank_id in active_class_ranks(dbc_dir, class_file['class_id'], class_file['level']):
-        if records.field('Spell', rank_id, 'SchoolMask') & school_mask and serves(records, rank_id, kind):
+        if (records.field('Spell', rank_id, 'SchoolMask') & school_mask and matches_dmg_class(rank_id)
+                and serves(records, rank_id, kind)):
             return rank_id
     extra_spells = tuple(entry['spell'] for entry in class_file.get('extra_spells', []))
     for rank_id in active_class_ranks(dbc_dir, class_file['class_id'], class_file['level'], extra_spells):
-        if records.field('Spell', rank_id, 'SchoolMask') & school_mask and serves(records, rank_id, kind):
+        if (records.field('Spell', rank_id, 'SchoolMask') & school_mask and matches_dmg_class(rank_id)
+                and serves(records, rank_id, kind)):
             return rank_id
-    raise NotModelled(f'no active class spell with {kind} in school mask {school_mask}')
+    raise NotModelled(f'no active class spell with {kind} in school mask {school_mask}'
+                      + (f' and dmg class mask {dmg_class_mask}' if dmg_class_mask else ''))
 
 
 def probe_label(rank_id: int, effect: int, metric: str, qualifiers) -> str:
@@ -869,9 +895,13 @@ def plan_probes(class_file: dict, records: Records, effect: PassiveEffect, plan:
         return [probe(None)]
     if effect.targets:
         probes = []
+        disabled = disabled_foreign_effects(class_file)
         for target in effect.targets:
             reason = ''
-            if plan.metric == 'spell_effect_value' and not records.field(
+            if plan.metric == 'spell_effect_value' and (target.spell_id, plan.fields['effect']) in disabled:
+                reason = UNMODELLED + (f'effect {plan.fields["effect"]} of target {target.spell_id} is disabled by a '
+                                       'server correction (class file disabled_foreign_effects)')
+            elif plan.metric == 'spell_effect_value' and not records.field(
                     'Spell', target.spell_id, f'Effect[{plan.fields["effect"]}]'):
                 reason = UNMODELLED + f'target {target.spell_id} has no effect {plan.fields["effect"]}'
             elif plan.metric == 'spell_power_cost':
@@ -881,7 +911,8 @@ def plan_probes(class_file: dict, records: Records, effect: PassiveEffect, plan:
             probes.append(probe(target.spell_id, target.named, target.in_mask, reason))
         return probes
     try:
-        return [probe(reference_spell(class_file, records, plan.metric, reference_school_mask(effect)))]
+        return [probe(reference_spell(class_file, records, plan.metric, reference_school_mask(effect),
+                                      reference_dmg_class_mask(effect)))]
     except NotModelled as error:
         return [probe(None, reason=UNMODELLED + str(error))]
 

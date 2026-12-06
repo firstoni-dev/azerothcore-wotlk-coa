@@ -88,6 +88,10 @@ the cast. A `value_reagents` entry may then set `"settle_ms"` (whole ms
 in [0, 5000], default 0 = no step), which adds a `wait` labelled `area aura settle` after the cast (and any cast time
 or missile wait) and before the `cast_failure` and aura reads; the duration judge counts that wait in its elapsed
 window. The key is refused on a rank without effect 27, with `Speed` > 0, or without a generated cast (ADR 1433).
+An entry may also set `"cast_time_ms"` (whole ms in (0, 30000]) to override the DBC cast time used for the `cast time`
+wait when a baseline passive (such as Auto Shot 75 +33% ranged haste) shortens the server cast time below the DBC
+base so `cooldown_ms` and aura metrics are read right after the real cast completes; refused when the spell has no DBC
+cast time or no generated cast.
 Reaper: Harvesting Grounds 705413 (`TARGET_DEST_DYNOBJ_ENEMY`) takes
 `{"spell": 705413, "destination_unit": "dummy", "settle_ms": 1000}`, so the aura is read on the dummy inside the ground.
 A rank whose record names a `TargetAuraState` gets a health fixture on its hostile target before the cast
@@ -117,7 +121,9 @@ passive effect, another spell's effect or radius that `Spell.dbc` does not defin
 names, which `spell_effect_value`/`spell_effect_radius` refuse). A class file's `removed_own_effects` (ADR 0364) keeps an effect a class contract removes from being the
 rank's first effect for its unreadable tokens (Runic Harvest 562210-562213, effect 0); since ADR 1140 an own
 `$aN` of such an effect is `unmeasurable` and an own `$d` skips it when it picks the aura (Voodoo Cauldron 804684,
-effect 2). Only `unmeasurable` expectations may lack a
+effect 2); since ADR 1501 an own value token (`$sN`/`$mN`, also an aura amount) of such an effect is `unmeasurable:
+value of an effect a class contract removes (removed_own_effects)` (Chop Shop 704953 and Darkrider 704980, effect 1).
+Only `unmeasurable` expectations may lack a
 measurement step. The rank's own radius (`$aN`), own period (`$tN`/`$TN` after an instant cast) and own stack count
 (`$u`) are measured, through `spell_effect_radius`, `aura_amplitude_ms` and `spell_max_stacks`; `$i`
 (`MaxAffectedTargets`) still has no no-combat metric.
@@ -147,6 +153,14 @@ amplitude) and `compare` expects the token divided by it, with the total's flat 
 one point off per tick alerts. A listed effect whose points roll, or whose token is not a
 total over its ticks, stops generation. Felsworn lists Felstrike 802678 effect 0: Malice of Gul'dan 800214 and Fel
 Apprentice 92088 show `${($d*1000/$T1)*($m1+0+$SP*.05)}`, 54 over six ticks at SP 0, judged as 9 per tick.
+A class file's `value_read_effects` (`{spell, token: [spell, effect], read: [spell, effect], reason}`, ADR 1445,
+provisional) moves the read of one token of the rank `spell` to the effect a server contract adds the coefficients
+to: the token is the effect the reader resolved (own `$mN`/`$sN` or `$<id>mN`), `read` the effect `spell_effect_value`
+reads instead. The label becomes `<rank> effect_value <read spell>e<read effect> #<ordinal>` (ordinal unchanged), the
+model carries `effect_spell`/`effect` of the read and `token_effect`, and compare judges the read against the token's
+total. Generation stops when the token text has no coefficient term (`$POWER1`, `$BH`, `$SP`, `$AP`, ...), when no
+token of the rank resolves to the listed effect, when `read` names an effect `Spell.dbc` does not define or the token
+itself, or when a token is listed twice. A class without the key generates unchanged.
 An aura that `SPELL_EFFECT_ASCENSION_APPLY_AURA_TO_SUMMONS` (190) applies reaches the caster's summons only, never the
 caster. A class file's `summon_aura_carriers` (`{spell, entry, summon, learn, reason}`, ADR 0697) names a summon for
 such a rank: `value_scenario` learns `learn` and `summon`, casts `summon` (at the dummy when it is hostile), requires

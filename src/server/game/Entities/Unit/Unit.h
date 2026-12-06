@@ -51,6 +51,7 @@ static constexpr uint32 infinityCooldownDelayCheck = 0x4D3F6400; // MONTH*IN_MIL
 
 struct CharmInfo;
 struct FactionTemplateEntry;
+struct SpellRangeEntry;
 struct SpellValue;
 
 namespace AscensionBattlegroundBracketsPolicy
@@ -1562,6 +1563,7 @@ public:
     [[nodiscard]] int32 GetMaxNegativeAuraModifier(AuraType auraType, std::function<bool(AuraEffect const*)> const& predicate) const;
 
     [[nodiscard]] int32 GetTotalAuraModifierByMiscMask(AuraType auratype, uint32 misc_mask) const;
+    [[nodiscard]] int32 GetTotalCritDamageBonusAuraModifier(uint32 schoolMask, SpellDmgClass dmgClass) const;
     [[nodiscard]] float GetTotalAuraMultiplierByMiscMask(AuraType auratype, uint32 misc_mask) const;
     [[nodiscard]] float GetHealthBasedDamageTakenMultiplier() const;
     [[nodiscard]] float GetAscensionNormalTuningDamageMultiplier(Unit const* victim, uint32 schoolMask) const;
@@ -1642,9 +1644,11 @@ public:
     void InterruptNonMeleeSpells(bool withDelayed, uint32 spellid = 0, bool withInstant = true, bool bySelf = false);
 
     // target dependent range checks
-    float GetSpellMaxRangeForTarget(Unit const* target, SpellInfo const* spellInfo) const;
-    float GetSpellMinRangeForTarget(Unit const* target, SpellInfo const* spellInfo) const;
-    bool IgnoresSpellMinRange(SpellInfo const* spellInfo) const;
+    float GetSpellMaxRangeForTarget(Unit const* target, SpellInfo const* spellInfo,
+        SpellRangeEntry const* rangeOverride = nullptr) const;
+    float GetSpellMinRangeForTarget(Unit const* target, SpellInfo const* spellInfo,
+        SpellRangeEntry const* rangeOverride = nullptr) const;
+    bool IgnoresSpellMinRange(SpellInfo const* spellInfo, SpellRangeEntry const* rangeOverride = nullptr) const;
 
     // Spell interrupt
     [[nodiscard]] uint32 GetInterruptMask() const { return m_interruptMask; }

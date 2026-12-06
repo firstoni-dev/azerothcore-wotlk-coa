@@ -179,6 +179,8 @@ public:
 
     bool AIM_Initialize(CreatureAI* ai = nullptr);
     void Motion_Initialize();
+    void UpdateGameEventHookRegistration();
+    void UnregisterGameEventHook();
 
     [[nodiscard]] CreatureAI* AI() const { return (CreatureAI*)i_AI; }
 
@@ -292,10 +294,10 @@ public:
 
     [[nodiscard]] uint16 GetLootMode() const { return m_LootMode; }
     [[nodiscard]] bool HasLootMode(uint16 lootMode) const { return m_LootMode & lootMode; }
-    void SetLootMode(uint16 lootMode) { m_LootMode = lootMode; }
-    void AddLootMode(uint16 lootMode) { m_LootMode |= lootMode; }
+    void SetLootMode(uint16 lootMode);
+    void AddLootMode(uint16 lootMode);
     void RemoveLootMode(uint16 lootMode) { m_LootMode &= ~lootMode; }
-    void ResetLootMode() { m_LootMode = LOOT_MODE_DEFAULT; }
+    void ResetLootMode();
 
     SpellInfo const* reachWithSpellAttack(Unit* victim);
     SpellInfo const* reachWithSpellCure(Unit* victim);
@@ -617,6 +619,7 @@ private:
     uint8 _highestPlayerAttackerLevel;
     GuidUnorderedSet _directPlayerAttackers;
     bool _isCombatMovementAllowed;
+    bool m_registeredGameEventHook;
 };
 
 class AssistDelayEvent : public BasicEvent
