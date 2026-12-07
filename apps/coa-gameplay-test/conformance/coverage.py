@@ -492,7 +492,7 @@ METRIC_EVIDENCE = {
     'map_id': READBACK,
     **dict.fromkeys(('healing_power', 'swim_speed_rate', 'skill_bonus', 'mana_regen_interrupted',
                      'position_y', 'position_z', 'viewpoint_entry', 'stealth_detection', 'reputation_gain',
-                     'pet_entry', 'pet_health', 'reaction_to', 'creature_type'), STATE),
+                     'pet_entry', 'pet_health', 'reaction_to', 'creature_type', 'charm_entry', 'controls_self'), STATE),
     'combat_rating_bonus': STATE,
 }
 CRIT_WORDS = r'critical strike chance|chance to critically'
@@ -500,7 +500,8 @@ SPELL_CRIT_WORDS = rf'{CRIT_WORDS}|critically str(?:ike|uck)|critical chance'
 RATING_WORDS = '|'.join(['rating', *sorted({re.escape(name) for name in RATING_NAMES.values()})])
 POWER_WORDS = '|'.join(sorted(re.escape(name) for name in POWER_NAMES.values()))
 STATE_PROMISES = {
-    'stat': r'strength|agility|stamina|intellect|spirit', 'stat_exact': r'strength|agility|stamina|intellect|spirit',
+    'stat': r'strength|agility|stamina|intellect|spirit|(?:total|all) stats',
+    'stat_exact': r'strength|agility|stamina|intellect|spirit|(?:total|all) stats',
     'armor': r'armou?r', 'combat_rating': RATING_WORDS, 'melee_hit_chance': r'hit chance|chance to hit',
     'spell_hit_chance': r'hit chance|chance to hit', 'expertise': r'expertise',
     'spell_power': r'spell power|spell damage',
@@ -561,18 +562,20 @@ STATE_PROMISES = {
     'melee_crit_taken_chance': rf'{CRIT_WORDS}|critically strike',
     'display_of_creature': r'transform\w*|take on the form',
     'carried_aura_count': r'empower\w*|steal(?:s|ing)?|stolen',
-    'loot_count': r'pocket\w*|loot\w*',
+    'loot_count': r'pocket\w*|loot\w*|open\w*(?: \w+){0,2} locked',
     'forced_forward': r'roll forward|forc(?:e[ds]?|ing)\s+(?:you|the target|them|to move)\s+forward|moves? forward'
                       r'|forc(?:e[ds]?|ing)\s+players\s+to\s+move',
     'position_y': r'teleport\w*',
     'position_z': r'teleport\w*',
-    'viewpoint_entry': r'vision|sight|eye',
+    'viewpoint_entry': r'vision|sight|eye|see through',
     'stealth_detection': r'stealth detection|detect\w*.*stealth|stealth\w*',
     'reputation_gain': r'reputation',
     'pet_entry': r'hound|pet|summon\w*|dismiss\w*|bring\w* back|tame\w*',
     'pet_health': r'dead|resurrect\w*|reviv\w*|bring\w* back|health',
     'reaction_to': r'neutral|hostile|friendly|aggressive|reaction',
     'creature_type': r'demons?|creature type',
+    'charm_entry': r'control\w*|possess\w*|charm\w*',
+    'controls_self': r'control\w*|possess\w*',
 }
 EVENT_PROMISES = {'spell_go_count': r'unleash\w*|cast\w*'}
 CONTRAST_CHECKS = frozenset({PASSIVE_DELTA, BEHAVIOUR_METRIC_DELTA, BEHAVIOUR_PARTY_STAT_RATIO})
