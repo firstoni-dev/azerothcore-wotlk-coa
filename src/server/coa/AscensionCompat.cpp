@@ -13,6 +13,7 @@
 #include "AscensionHighRiskPolicy.h"
 #include "AscensionRemovedSpellActionBars.h"
 #include "AscensionRulesets.h"
+#include "AscensionStarcaller.h"
 #include "AscensionItemScaling.h"
 #include "AscensionPyromancer.h"
 #include "AscensionCultist.h"
@@ -278,6 +279,7 @@ constexpr uint16 CMSG_RECOVER_VENDORED_ITEM = 0x05E0;
 constexpr uint16 CMSG_QUERY_DELETED_ITEM_RECOVERY = 0x05E2;
 constexpr uint16 CMSG_RECOVER_DELETED_ITEM = 0x05E4;
 constexpr uint16 CMSG_CLAIM_TUTORIAL_REWARD = 0x06A8;
+constexpr uint16 CMSG_EQUIPMENTSET_ITEM_PLACE_IN_BANK = 0x055E;
 
 constexpr std::array<uint16, 10> MODULE_EXTENSION_OPCODES = {
     0x0682, 0x0684,
@@ -297,6 +299,7 @@ constexpr ExtensionOpcodeIdentity EXTENSION_OPCODES[] = {
     {CMSG_ANTICHEAT_ALERT, "CMSG_ANTICHEAT_ALERT"},
     {CMSG_CUSTOM_ASCENSION_POINT_SPEND_REQUEST, "CMSG_CUSTOM_ASCENSION_POINT_SPEND_REQUEST"},
     {0x053B, "CMSG_ASCENSIONGM_TICKET_LIST_REQUEST"},
+    {CMSG_EQUIPMENTSET_ITEM_PLACE_IN_BANK, "CMSG_EQUIPMENTSET_ITEM_PLACE_IN_BANK"},
     {CMSG_EXTENSION_INITIALIZED, "CMSG_EXTENSION_INITIALIZED"},
     {0x05A1, "CMSG_CHALLENGE_QUERY_FAILURE"},
     {CMSG_ITEM_QUERY_BULK, "CMSG_ITEM_QUERY_BULK"},
@@ -871,7 +874,7 @@ constexpr std::array<SpellTaughtBySpell, 1> SpellsTaughtByKnownSpells =
 
 bool CanGrantAscensionRacialSpell(Player const* player, uint32 spellId)
 {
-    if (!AscensionFelsworn::CanLearnRift(player, spellId))
+    if (!AscensionFelsworn::CanLearnRift(player, spellId) || !AscensionStarcaller::CanLearnMount(player, spellId))
         return false;
     bool racial = false;
     auto const bounds = sSpellMgr->GetSkillLineAbilityMapBounds(spellId);
@@ -1311,9 +1314,19 @@ public:
         if (!cls)
             return 0;
 
+        auto hasSpellOnActionBar = [](Player* target, uint32 spellId)
+        {
+            for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
+                if (ActionButton const* action = target->GetActionButton(button);
+                    action && action->GetType() == ACTION_BUTTON_SPELL && action->GetAction() == spellId)
+                    return true;
+            return false;
+        };
+
         uint32 const specializationId = GetActiveSpecialization(player);
         std::set<uint32> candidates;
         std::map<uint32, uint32> replacements;
+        std::map<uint32, bool> clientSwap;
         for (AscensionCompatData::TalentReplacement const* entry : cls->talentReplacements)
         {
             std::vector<uint32> reachedRanks;
@@ -1345,9 +1358,17 @@ public:
             {
                 return sSpellMgr->GetSpellRank(left) > sSpellMgr->GetSpellRank(right);
             });
+            bool const singleAuraProc = entry->RequiresAura && reachedRanks.size() == 1;
             for (std::size_t index = 0; index < activeOriginals.size(); ++index)
-                replacements[activeOriginals[index]] =
+            {
+                uint32 const orig = activeOriginals[index];
+                replacements[orig] =
                     reachedRanks[reachedRanks.size() - 1 - std::min(index, reachedRanks.size() - 1)];
+                bool const alreadyClientSwapped = player->GetTemporarySpellReplacement(orig) != orig &&
+                    !player->IsTemporarySpellReplacementServerOnly(orig);
+                clientSwap[orig] = !singleAuraProc || index == 0 || alreadyClientSwapped ||
+                    hasSpellOnActionBar(player, orig);
+            }
         }
 
         std::vector<std::pair<uint32, uint32>> byRank(replacements.begin(), replacements.end());
@@ -1358,28 +1379,53 @@ public:
 
         std::set<uint32> desired;
         for (auto const& [id, replacement] : replacements)
-        {
             if (replacement)
                 desired.insert(replacement);
-        }
-        for (auto const& [id, replacement] : byRank)
-        {
-            uint32 const current = player->GetTemporarySpellReplacement(id);
-            if (current != replacement && (!replacement || !desired.count(current)))
-                player->SetTemporarySpellReplacement(id, 0);
-        }
 
-        for (uint32 id : candidates)
+        auto isNeededByHigherRank = [&desired](uint32 id)
         {
-            if (desired.count(id))
-                continue;
-            bool const neededByHigherRank = std::any_of(desired.begin(), desired.end(), [id](uint32 rank)
+            return std::any_of(desired.begin(), desired.end(), [id](uint32 rank)
             {
                 return sSpellMgr->GetFirstSpellInChain(id) == sSpellMgr->GetFirstSpellInChain(rank) &&
                     sSpellMgr->GetSpellRank(id) < sSpellMgr->GetSpellRank(rank);
             });
-            if (!neededByHigherRank)
-                player->removeSpell(id, SPEC_MASK_ALL, true);
+        };
+
+        bool hasHigherRankToRemove = false;
+        for (uint32 id : candidates)
+        {
+            if (desired.count(id) || isNeededByHigherRank(id) || !player->HasSpell(id))
+                continue;
+            if (std::any_of(desired.begin(), desired.end(), [id](uint32 rank)
+            {
+                return sSpellMgr->GetFirstSpellInChain(id) == sSpellMgr->GetFirstSpellInChain(rank) &&
+                    sSpellMgr->GetSpellRank(id) > sSpellMgr->GetSpellRank(rank);
+            }))
+            {
+                hasHigherRankToRemove = true;
+                break;
+            }
+        }
+
+        auto removeObsolete = [&]()
+        {
+            for (uint32 id : candidates)
+                if (!desired.count(id) && !isNeededByHigherRank(id))
+                    player->removeSpell(id, SPEC_MASK_ALL, true);
+        };
+
+        if (hasHigherRankToRemove)
+        {
+            std::vector<Player::TemporarySpellReplacementChange> clearBatch;
+            clearBatch.reserve(byRank.size());
+            for (auto const& [id, replacement] : byRank)
+            {
+                uint32 const current = player->GetTemporarySpellReplacement(id);
+                if (current != replacement && (!replacement || !desired.count(current)))
+                    clearBatch.push_back({ id, 0, true, true });
+            }
+            player->SetTemporarySpellReplacements(clearBatch);
+            removeObsolete();
         }
 
         uint32 learned = 0;
@@ -1392,11 +1438,20 @@ public:
                     ++learned;
             }
         }
+
+        std::vector<Player::TemporarySpellReplacementChange> applyBatch;
+        applyBatch.reserve(byRank.size());
+        for (auto const& [id, replacement] : byRank)
+            applyBatch.push_back({ id, replacement, true, replacement ? clientSwap[id] : true });
+        player->SetTemporarySpellReplacements(applyBatch);
+
+        if (!hasHigherRankToRemove)
+            removeObsolete();
+
         bool barChanged = false;
         for (auto const& [id, replacement] : byRank)
         {
-            player->SetTemporarySpellReplacement(id, replacement);
-            if (!replacement)
+            if (!replacement || !clientSwap[id])
                 continue;
             for (uint8 button = 0; button < MAX_ACTION_BUTTONS; ++button)
             {
@@ -3915,13 +3970,22 @@ public:
         }
     }
 
+    static bool IsStormbringerCastWhileCasting(Player const* player, Spell const* spell)
+    {
+        constexpr uint32 castWhileCastingFlags = TRIGGERED_IGNORE_CAST_IN_PROGRESS | TRIGGERED_CAST_DIRECTLY;
+        return player->getClass() == CLASS_STORMBRINGER &&
+            spell->GetSpellInfo()->HasAttribute(SPELL_ATTR4_ALLOW_CAST_WHILE_CASTING) &&
+            !(uint32(spell->GetTriggeredCastFlags()) & TRIGGERED_FULL_MASK & ~castWhileCastingFlags);
+    }
+
     void OnSpellCast(Spell* spell) const
     {
-        if (!spell || spell->IsTriggered())
+        if (!spell)
             return;
 
         Player* player = spell->GetCaster()->ToPlayer();
-        if (!player || !IsAscensionCustomClass(player))
+        if (!player || !IsAscensionCustomClass(player) ||
+            (spell->IsTriggered() && !IsStormbringerCastWhileCasting(player, spell)))
             return;
 
         SpellInfo const* spellInfo = spell->GetSpellInfo();
@@ -4904,9 +4968,9 @@ public:
 
 private:
   static bool ReceivesPatchRows(Player const *player) {
-    return ascensionCompatConfig.GetConfigValue<bool>(
-               AscensionCompatConfig::SEND_DISPLAY_PATCHES) &&
-           !player->GetSession()->IsBot();
+    return player && player->GetSession() && !player->GetSession()->IsBot() &&
+           ascensionCompatConfig.GetConfigValue<bool>(
+               AscensionCompatConfig::SEND_DISPLAY_PATCHES);
   }
 
   static constexpr std::size_t ITEM_DISPLAY_INFO_FIELD_COUNT = 25;
@@ -6765,6 +6829,32 @@ public:
     return substitute;
   }
 
+  [[nodiscard]] std::unordered_map<uint32, uint32> DisplayMatchSubstitutes(
+      std::vector<std::array<uint32, 17>> const& patches) const {
+    auto const key = [](ItemEntry const* item) {
+      return (uint64(item->ClassID) << 56) | (uint64(item->InventoryType) << 48) | item->DisplayInfoID;
+    };
+    std::unordered_map<uint64, std::vector<uint32>> wanted;
+    for (auto const& patch : patches)
+      if (ItemEntry const* original = sItemStore.LookupEntry(patch[8]))
+        wanted[key(original)].push_back(patch[8]);
+    std::unordered_map<uint32, uint32> substitutes;
+    if (wanted.empty())
+      return substitutes;
+    for (uint32 id = 0; id < sItemStore.GetNumRows(); ++id) {
+      ItemEntry const* item = sItemStore.LookupEntry(id);
+      if (!item || _itemSetItems.contains(id) ||
+          (item->ClassID != ITEM_CLASS_WEAPON && item->ClassID != ITEM_CLASS_ARMOR))
+        continue;
+      auto const match = wanted.find(key(item));
+      if (match == wanted.end())
+        continue;
+      for (uint32 original : match->second)
+        substitutes.try_emplace(original, id);
+    }
+    return substitutes;
+  }
+
   bool LoadClientData() {
     _appearances.clear();
     _itemAppearances.clear();
@@ -6904,7 +6994,7 @@ public:
         patch[8] = 0;
         _illusionAppearancePatches.push_back(patch);
       }
-    uint32 unsubstitutedItemSetCollisions = 0;
+    std::vector<std::array<uint32, 17>> unsubstituted;
     for (auto& patch : itemSetCollisionCandidates)
       if (_itemSetItems.contains(patch[8]))
       {
@@ -6914,8 +7004,18 @@ public:
           _itemSetCollisionPatches.push_back(patch);
         }
         else
-          ++unsubstitutedItemSetCollisions;
+          unsubstituted.push_back(patch);
       }
+    std::unordered_map<uint32, uint32> const displayMatches = DisplayMatchSubstitutes(unsubstituted);
+    uint32 unsubstitutedItemSetCollisions = 0;
+    for (auto& patch : unsubstituted)
+      if (auto const match = displayMatches.find(patch[8]); match != displayMatches.end())
+      {
+        patch[8] = match->second;
+        _itemSetCollisionPatches.push_back(patch);
+      }
+      else
+        ++unsubstitutedItemSetCollisions;
     LOG_INFO("coa", "Patching {} item appearances whose item is also an item set; {} have no substitute item",
              _itemSetCollisionPatches.size(), unsubstitutedItemSetCollisions);
 
@@ -9824,6 +9924,7 @@ bool HandlePersonalBankActivate(Player* player, WorldPacket const& packet)
     if (itr == personalBankVaults.end())
     {
         AscensionPersonalBank::Closed(player);
+        AscensionPersonalBank::ClearKindHint(player);
         return false;
     }
 
@@ -9934,6 +10035,21 @@ bool QueueAscensionDungeonDifficulty(WorldSession* session, WorldPacket const& p
         return true;
     WorldPacket* request = new WorldPacket(MSG_SET_DUNGEON_DIFFICULTY, sizeof(uint32));
     *request << uint32(difficulty);
+    session->QueuePacket(request);
+    return true;
+}
+
+bool QueueEquipmentPlaceInBank(WorldSession* session, WorldPacket const& packet)
+{
+    if (packet.GetOpcode() != CMSG_EQUIPMENTSET_ITEM_PLACE_IN_BANK)
+        return false;
+    if (!session || packet.size() != sizeof(uint32))
+        return true;
+    uint32 const slot = packet.read<uint32>(0);
+    if (slot >= EQUIPMENT_SLOT_END)
+        return true;
+    WorldPacket* request = new WorldPacket(CMSG_AUTOBANK_ITEM, 2 * sizeof(uint8));
+    *request << uint8(INVENTORY_SLOT_BAG_0) << uint8(slot);
     session->QueuePacket(request);
     return true;
 }
@@ -10072,7 +10188,7 @@ public:
             AscensionCompatConfig::ENABLED))
       return true;
 
-    if (QueueAscensionDungeonDifficulty(session, packet))
+    if (QueueAscensionDungeonDifficulty(session, packet) || QueueEquipmentPlaceInBank(session, packet))
       return false;
 
     uint32 opcode = packet.GetOpcode();

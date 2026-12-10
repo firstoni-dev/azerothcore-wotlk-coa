@@ -33,7 +33,7 @@ from behaviours import (AFTER, AGGRO_REDIRECT_REACTION, BEFORE, BEHAVIOUR_ABSORB
                         OathConsumptionRemovalSpec,
                         absorb_pierce_ratio_scenario, absorb_pierce_ratio_spec,
                         aggro_redirect_label, aggro_redirect_scenario, aggro_redirect_spec,
-                        ally_heal_breadth_scenario, ally_heal_breadth_spec,
+                        ally_heal_breadth_scenario, ally_heal_breadth_spec, settled_health_gates,
                         amount_delta_scenario, amount_delta_spec, aura_grant_scenario, aura_grant_spec,
                         aura_metric_delta_scenario, aura_metric_delta_spec,
                         aura_presence_scenario, aura_presence_spec,
@@ -84,7 +84,7 @@ from profile import (CASTER, DBC_DIR, base_steps, control_entries, for_entry, lo
                      load_fixture_class_file)
 from tooltip import Records
 from values import (ALLY, CAST_MARGIN_MS, DUMMY_DISTANCE, TARGET, Expectation, FORCED_CRIT_RATING, cast_distance,
-                    dataset)
+                    dataset, TARGET_HEALTH_WAIT_MS)
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
 import run
@@ -2534,6 +2534,19 @@ class CastAppliesAuraScenarioTests(unittest.TestCase):
         entry['setup_casts'] = []
         with self.assertRaises(ValueError):
             metric_delta_scenario(CLASS_FILE, metric_delta_spec(entry))
+
+    def test_metric_delta_setup_only_after_with_an_expiry_read_is_rejected(self):
+        entry = {**transcending_strikes_target_gate_entry(), 'gate_timing': 'start', 'expiry_wait_ms': 600,
+                 'after_expiry_expected': 0}
+        with self.assertRaisesRegex(ValueError, 'setup_only_after with expiry_wait_ms'):
+            metric_delta_scenario(CLASS_FILE, metric_delta_spec(entry))
+
+    @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
+    def test_metric_delta_setup_only_after_keeps_the_before_cast_when_cast_in_before_is_false(self):
+        entry = transcending_strikes_target_gate_entry()
+        default, _ = metric_delta_scenario(CLASS_FILE, metric_delta_spec(entry))
+        uncast, _ = metric_delta_scenario(CLASS_FILE, metric_delta_spec({**entry, 'cast_in_before': False}))
+        self.assertEqual(uncast, default)
 
     @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
     def test_dispatch_chakra_of_power_through_behaviour_scenario(self):
@@ -7386,6 +7399,21 @@ class CastStateScenarioTests(unittest.TestCase):
         verdict = judge_behaviour(base_verdict(allowed), FakeRun({allowed.label: 0.0}), allowed)
         self.assertEqual(verdict.status, 'ok')
 
+    def test_precondition_learn_spells_are_learned_first_and_omitted_keeps_default(self):
+        entry = {**class_entry(TESTAMENT_OF_RESOLVE, 'cast_state'), 'learn': [FAITH]}
+        learned, _ = behaviour_scenario(CLASS_FILE, entry)
+        run.validate(learned)
+        learns = [step['spell'] for step in learned['steps'] if step['action'] == 'learn']
+        self.assertEqual(learns, [FAITH, TESTAMENT_OF_RESOLVE, TESTAMENT_OF_STRENGTH])
+        self.assertIn(f'Precondition spells [{FAITH}] are learned first.', learned['contract'])
+        self.assertNotIn('Precondition spells', self.scenario['contract'])
+
+    def test_invalid_cast_state_learn_is_refused(self):
+        base = class_entry(TESTAMENT_OF_RESOLVE, 'cast_state')
+        for bad in ([], [0], [-1], [FAITH, FAITH], str(FAITH), [True]):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                behaviour_scenario(CLASS_FILE, {**base, 'learn': bad})
+
 
 @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
 class ImmunityScenarioTests(unittest.TestCase):
@@ -8892,6 +8920,43 @@ class TakenHitScenarioTests(unittest.TestCase):
                 found[total] = index * (control if arm == 'control' else treatment)
                 found[count] = float(index)
         return found
+
+    @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
+    def test_ratio_band_points_narrows_the_band_of_a_damage_ratio(self):
+        chronomancer = load_class_file(22)
+        entry = next(found for found in chronomancer['behaviours'] if found.get('label_suffix') == 'hands_accel_taken')
+        plain_entry = {key: value for key, value in entry.items() if key != 'ratio_band_points'}
+        _, [narrow] = behaviour_scenario(chronomancer, entry)
+        _, [plain] = behaviour_scenario(chronomancer, plain_entry)
+        self.assertEqual(narrow.model['band_points'], 0.5)
+        self.assertNotIn('band_points', plain.model)
+
+        def status(expectation, treatment: float) -> str:
+            values = self.ratio_values(expectation.model, 1175.0, treatment)
+            return judge_behaviour(base_verdict(expectation), FakeRun(values), expectation).status
+
+        self.assertEqual(status(narrow, 1193.0), 'ok')
+        self.assertEqual(status(narrow, 1175.0), 'alert')
+        self.assertEqual(status(narrow, 1185.575), 'alert')
+        self.assertEqual(status(plain, 1185.575), 'ok')
+
+    @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
+    def test_ratio_band_points_is_a_narrowing_number_of_a_damage_ratio_only(self):
+        chronomancer = load_class_file(22)
+        entry = next(found for found in chronomancer['behaviours'] if found.get('label_suffix') == 'hands_decel_taken')
+        for points in (0, -1, 2, 2.5, True, '0.5'):
+            with self.subTest(points=points), self.assertRaisesRegex(ValueError, 'ratio_band_points'):
+                behaviour_scenario(chronomancer, {**entry, 'ratio_band_points': points})
+        with self.assertRaisesRegex(ValueError, 'damage_ratio judge only'):
+            behaviour_scenario(CLASS_FILE, {**route_entry(705295, 'absorb'), 'ratio_band_points': 0.5})
+
+    @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
+    def test_band_points_stays_ignored_on_a_taken_hit_entry(self):
+        chronomancer = load_class_file(22)
+        entry = next(found for found in chronomancer['behaviours'] if found.get('label_suffix') == 'hands_decel_taken')
+        plain_entry = {key: value for key, value in entry.items() if key != 'ratio_band_points'}
+        _, [expectation] = behaviour_scenario(chronomancer, {**plain_entry, 'band_points': 0.5})
+        self.assertNotIn('band_points', expectation.model)
 
     @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
     def test_a_player_striker_is_hostile_flagged_and_strikes_beside_the_caster(self):
@@ -12547,6 +12612,16 @@ class NecromancerB2TargetsAndHealthTests(unittest.TestCase):
                 metric_delta_scenario(load_fixture_class_file(23), metric_delta_spec({**entry, **change}))
 
     @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
+    def test_a_health_gated_cast_waits_for_the_target_state_before_the_phase_auras(self):
+        aura = {'action': 'set_aura', 'actor': CASTER, 'spell': 680276, 'stacks': 1}
+        health = {'action': 'set_health_pct', 'actor': CASTER, 'target': TARGET, 'pct': 10}
+        gated = {'action': 'cast', 'actor': CASTER, 'spell': 681350, 'target': TARGET}
+        self.assertEqual(settled_health_gates(RECORDS, [aura, health, gated]),
+                         [health, {'action': 'wait', 'ms': TARGET_HEALTH_WAIT_MS}, aura, gated])
+        ungated = {**gated, 'spell': 503640}
+        self.assertEqual(settled_health_gates(RECORDS, [aura, health, ungated]), [aura, health, ungated])
+
+    @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
     def test_a_health_loss_ratio_reads_the_health_after_every_strike(self):
         scenario, expectations = behaviour_scenario(load_fixture_class_file(23), self.entry(560595, 'pacify'))
         run.validate(scenario)
@@ -14104,6 +14179,29 @@ class ResurrectAmountTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'requires a resurrection effect'):
             cast_combat_scenario(bloodmage, non_res)
 
+    @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
+    def test_cast_combat_adds_the_reagent_before_the_cast(self):
+        spec = cast_combat_spec({'spell': 807679, 'name': 'Reborn from Ash', 'quote': 'Can be used in combat.',
+                                 'resurrect': True, 'resurrect_amounts': True})
+        scenario, _ = cast_combat_scenario(load_class_file(24), spec)
+        run.validate(scenario)
+        steps = scenario['steps']
+        learn = next(index for index, step in enumerate(steps)
+                     if step.get('action') == 'learn' and step.get('spell') == 807679)
+        cast = next(index for index, step in enumerate(steps)
+                    if step.get('action') == 'cast' and step.get('spell') == 807679)
+        added = [step for step in steps[learn:] if step.get('action') == 'add_item']
+        self.assertEqual(added, [{'action': 'add_item', 'actor': 'caster', 'item': 7068, 'count': 1}])
+        self.assertLess(steps.index(added[0], learn), cast)
+
+    @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
+    def test_cast_combat_adds_no_item_for_a_spell_without_reagent(self):
+        scenario, _ = cast_combat_scenario(CLASS_FILE, cast_combat_spec(spiritual_ascension_cast_combat_entry()))
+        steps = scenario['steps']
+        learn = next(index for index, step in enumerate(steps)
+                     if step.get('action') == 'learn' and step.get('spell') == SPIRITUAL_ASCENSION)
+        self.assertFalse(any(step.get('action') == 'add_item' for step in steps[learn:]))
+
 
 class MetricDeltaDummyDistanceTests(unittest.TestCase):
     @unittest.skipUnless(DBC_DIR.is_dir(), f'client DBC set not found at {DBC_DIR}')
@@ -14610,7 +14708,8 @@ from test_hit_ratio_pooled_pilot import (PooledPilotSizeTests, TreatmentAmountJu
                                          TreatmentAmountReadTests)
 from test_hit_ratio_mean_ratio import MeanRatioGenerationTests, MeanRatioJudgeTests  # noqa: E402,F401
 from test_hit_ratio_stat_slope import (SpellPowerSlopeJudgeTests, SpellPowerSlopeScenarioTests,  # noqa: E402,F401
-                                       StatSlopeJudgeTests, StatSlopeScenarioTests)
+                                       StatSlopeJudgeTests, StatSlopeScenarioTests, RangedAttackPowerSlopeTests,
+                                       SpiritSlopeTests)
 from test_restart_auras import RestartAurasTests  # noqa: E402,F401
 
 
@@ -15473,6 +15572,13 @@ class CastStateKeptTests(unittest.TestCase):
                     verdict = judge_behaviour(base_verdict(expectation), FakeRun(values), expectation)
                     self.assertEqual(verdict.status, status)
 
+    def test_kept_form_accepts_precondition_learn_spells_first(self):
+        scenario, _ = behaviour_scenario(CLASS_FILE, guise_kept_entry(learn=[FAITH]))
+        run.validate(scenario)
+        learns = [step['spell'] for step in scenario['steps'] if step['action'] == 'learn']
+        self.assertEqual(learns, [FAITH, GUISE, BATTLE_SCREECH])
+        self.assertIn(f'Precondition spells [{FAITH}] are learned first.', scenario['contract'])
+
 
 NATURES_CALL = 800146
 NATURES_CALL_TAUNT = 680430
@@ -15742,7 +15848,7 @@ def load_tests(loader, tests, pattern):
                  'test_cast_condition_engage_after_cast', 'test_threat_redirect_direction',
                  'test_dispel_count_enemy_target', 'test_icd_gate_forced_percent', 'test_phase_aura_area_dummy',
                  'test_metric_delta_strike_crit', 'test_hit_ratio_owned', 'test_script_hit_creature',
-                 'test_hit_ratio_swing_target_armor'):
+                 'test_hit_ratio_swing_target_armor', 'test_charge_recharge_location'):
         tests.addTests(loader.loadTestsFromModule(import_module(name)))
     return tests
 

@@ -1,6 +1,8 @@
 {
   "schema": 1,
   "exclusive": {
+    "personal-bank-gold-refund-mail": "Mails back and deletes every stored Personal and Realm bank gold row on the server, including rows other cases seed",
+    "personal-bank-gold-refund-trial-account": "Mails back and deletes every stored Personal and Realm bank gold row on the server, including rows other cases seed",
     "setis-world-boss-altar-loot": "Sets the process-global raid release stage (.raidphase) that gates every raid map",
     "snowgrave-world-boss-instance": "Sets the process-global raid release stage (.raidphase) that gates every raid map",
     "ascension-reward-items": "Sets the process-global raid release stage (.raidphase) that gates every raid map",
@@ -17,6 +19,8 @@
     "native-fixture-descendant-cleanup-consumer": "Requires private phase reuse to observe native teardown",
     "lane-leftover-summon-cleanup-producer": "Requires lane phase reuse to observe teardown of an unowned summon",
     "lane-leftover-summon-cleanup-consumer": "Requires lane phase reuse to observe teardown of an unowned summon",
+    "lane-leftover-dead-actor-corpse-producer": "Requires lane phase reuse to observe teardown of a dead actor",
+    "lane-leftover-dead-actor-corpse-consumer": "Requires lane phase reuse to observe teardown of a dead actor",
     "vanilla-dungeons-normal": "Uses phase 1 for real dungeon database spawns and boss loot",
     "vanilla-dungeons-heroic": "Uses phase 1 for real dungeon database spawns and boss loot",
     "vanilla-dungeons-mythic": "Uses phase 1 for real dungeon database spawns and boss loot",
@@ -101,12 +105,16 @@
     "crows-cache-carrier-cannot-hide-12720": "Starts the process-global Crow's Cache event, whose next start removes an unclaimed chest of another running case",
     "crows-cache-carrier-drops-12720": "Starts the process-global Crow's Cache event, whose next start removes an unclaimed chest of another running case",
     "challenges-cache-toctou": "Toggles process-global challenge cache guards and hooks (.coa cachetoctou) shared by other challenge cases",
+    "ctf-akhen-city-ruins-flag-capture": "Enables the process-global CTF battleground 836 (.ctfbattleground) and uses set_phase 1 inside the battleground",
+    "warsong-gulch-flag-capture-unchanged": "set_phase 1 inside a battleground shared with every case that queues for Warsong Gulch",
+    "random-battleground-still-starts": "Joins the process-global Random Battleground queue, which would match players of other running cases",
     "deadmines-sneed-gives-the-credit-12662": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
     "mythic-dungeon-loot-and-edrim-fixes": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
     "mythic-plus-boon-click-from-afar": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
     "mythic-plus-boon-never-by-mail": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
     "mythic-plus-boon-pickup-gives-items-11381": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
     "mythic-plus-chests-give-no-loot-11757": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
+    "mythic-plus-death-costs-five-seconds": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
     "mythic-plus-edrim-mass-recycle-window-6547": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
     "mythic-plus-edrim-sells-brc-items-8177": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
     "mythic-plus-edrim-sells-normal-items-8313": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
@@ -121,6 +129,7 @@
     "mythic-plus-start-window-and-preparation": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
     "mythic-plus-wing-rewards": "Sets the process-global Mythic+ release stage (.mythic stage) that other cases read",
     "mythic-plus-release-stage-0-and-caps": "Sets the process-global Mythic+ release stage (.mythic stage), which would change concurrent cases",
-    "mythic-plus-release-stage-keystone-stays-at-cap": "Sets the process-global Mythic+ release stage (.mythic stage), which would change concurrent cases"
+    "mythic-plus-release-stage-keystone-stays-at-cap": "Sets the process-global Mythic+ release stage (.mythic stage), which would change concurrent cases",
+    "mythic-plus-pack-tactics-ends-with-run": "Sets the process-global Mythic+ release stage and affix week (.mythic stage, .mythic week) that other cases read"
   }
 }

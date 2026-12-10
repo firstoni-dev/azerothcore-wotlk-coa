@@ -22,6 +22,7 @@
 #include "BattlefieldMgr.h"
 #include "Battleground.h"
 #include "BossControlTargeting.h"
+#include "ClassDeviceTargeting.h"
 #include "CharmInfo.h"
 #include "CellImpl.h"
 #include "Common.h"
@@ -1318,6 +1319,9 @@ void Spell::SelectImplicitConeTargets(SpellEffIndex effIndex, SpellImplicitTarge
         Acore::WorldObjectListSearcher<Acore::WorldObjectSpellConeTargetCheck> searcher(m_caster, targets, check, containerTypeMask);
         SearchTargets<Acore::WorldObjectListSearcher<Acore::WorldObjectSpellConeTargetCheck> >(searcher, containerTypeMask, m_caster, m_caster, radius);
 
+        if (m_spellValue->MaxAffectedTargets)
+            ClassDevice::RemoveIgnored(m_caster, targets);
+
         CallScriptObjectAreaTargetSelectHandlers(targets, effIndex, targetType);
 
         if (!targets.empty())
@@ -1344,6 +1348,22 @@ void Spell::SelectImplicitConeTargets(SpellEffIndex effIndex, SpellImplicitTarge
             }
         }
     }
+}
+
+// SelectEffectTypeImplicitTargets adds the explicit target of a corpse effect (resurrection) after its area
+// targets, so an area resurrection's MaxAffectedTargets must count that target when it is dead.
+static Unit* DeadExplicitCorpseEffectTarget(SpellInfo const* spellInfo, SpellCastTargets const& targets,
+    uint8 effIndex)
+{
+    SpellEffectInfo const& effect = spellInfo->Effects[effIndex];
+    if (effect.GetImplicitTargetType() != EFFECT_IMPLICIT_TARGET_EXPLICIT ||
+        !(effect.GetMissingTargetMask() & TARGET_FLAG_CORPSE_MASK))
+        return nullptr;
+    Unit* target = targets.GetUnitTarget();
+    if (!target)
+        if (Corpse* corpse = targets.GetCorpseTarget())
+            target = ObjectAccessor::FindPlayer(corpse->GetOwnerGUID());
+    return target && !target->IsAlive() ? target : nullptr;
 }
 
 void Spell::SelectImplicitAreaTargets(SpellEffIndex effIndex, SpellImplicitTargetInfo const& targetType, uint32 effMask)
@@ -1414,6 +1434,9 @@ void Spell::SelectImplicitAreaTargets(SpellEffIndex effIndex, SpellImplicitTarge
 
     SearchAreaTargets(targets, radius, center, referer, targetType.GetObjectType(), targetType.GetCheckType(), m_spellInfo->Effects[effIndex].ImplicitTargetConditions, Acore::WorldObjectSpellAreaTargetSearchReason::Area, targetType.GetReferenceType());
 
+    if (m_spellValue->MaxAffectedTargets)
+        ClassDevice::RemoveIgnored(m_caster, targets);
+
     CallScriptObjectAreaTargetSelectHandlers(targets, effIndex, targetType);
 
     if (!targets.empty())
@@ -1424,6 +1447,11 @@ void Spell::SelectImplicitAreaTargets(SpellEffIndex effIndex, SpellImplicitTarge
             maxTargets += m_caster->GetTotalAuraModifierByAffectMask(SPELL_AURA_MOD_MAX_AFFECTED_TARGETS, m_spellInfo);
             if (Player* modOwner = m_caster->GetSpellModOwner())
                 modOwner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_MAX_TARGETS, maxTargets, this);
+            if (Unit* explicitTarget = DeadExplicitCorpseEffectTarget(m_spellInfo, m_targets, effIndex))
+            {
+                targets.remove(explicitTarget);
+                maxTargets = maxTargets ? maxTargets - 1 : 0;
+            }
             Acore::Containers::RandomResize(targets, maxTargets);
         }
 
@@ -2260,6 +2288,7 @@ void Spell::SearchChainTargets(std::list<WorldObject*>& targets, uint32 chainTar
     std::list<WorldObject*> tempTargets;
     SearchAreaTargets(tempTargets, searchRadius, chainSource, m_caster, objectType, selectType, condList, Acore::WorldObjectSpellAreaTargetSearchReason::Chain);
     tempTargets.remove(target);
+    ClassDevice::RemoveIgnored(m_caster, tempTargets);
 
     // remove targets which are always invalid for chain spells
     // for some spells allow only chain targets in front of caster (swipe for example)
@@ -2901,6 +2930,7 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
         // Fill base damage struct (unitTarget - is real spell target)
         SpellNonMeleeDamage damageInfo(caster, unitTarget, m_spellInfo, m_spellSchoolMask);
         damageInfo.reflected = reflectionSource != nullptr;
+        damageInfo.reflectionSource = reflectionSource;
 
         // Check damage immunity
         if (unitTarget->IsImmunedToDamage(caster, m_spellInfo))
@@ -3567,6 +3597,8 @@ SpellCastResult Spell::prepare(SpellCastTargets const* targets, AuraEffect const
 
     if (!sScriptMgr->CanPrepare(this, targets, triggeredByAura))
     {
+        if (m_cast_count)
+            SendCastResult(SPELL_FAILED_DONT_REPORT);
         finish(false);
         return SPELL_FAILED_UNKNOWN;
     }
@@ -4932,6 +4964,10 @@ void Spell::SendSpellStart()
 
     m_caster->SendMessageToSet(&data, true);
 
+    // The client combat log only shows SPELL_CAST_START for spells with a cast time.
+    if (Map* map = m_caster->FindMap(); m_casttime > 0 && map && map->IsCombatLoggingEnabled())
+        sScriptMgr->OnCombatLogCast(map, m_caster, m_targets.GetUnitTarget(), m_spellInfo->Id, false);
+
     if (!m_spellInfo->IsChanneled() && m_caster->IsPlayer() && m_caster->ToPlayer()->NeedSendSpectatorData())
         ArenaSpectator::SendCommand_Spell(m_caster->FindMap(), m_caster->GetGUID(), "SPE", m_spellInfo->Id, m_timer);
 }
@@ -5065,6 +5101,16 @@ void Spell::SendSpellGo()
     }
 
     m_caster->SendMessageToSet(&data, true);
+
+    if (Map* map = m_caster->FindMap(); map && map->IsCombatLoggingEnabled())
+    {
+        sScriptMgr->OnCombatLogCast(map, m_caster, m_targets.GetUnitTarget(), m_spellInfo->Id, true);
+        for (TargetInfo const& targetInfo : m_UniqueTargetInfo)
+            if (targetInfo.missCondition != SPELL_MISS_NONE)
+                if (Unit const* target = ObjectAccessor::GetUnit(*m_caster, targetInfo.targetGUID))
+                    sScriptMgr->OnCombatLogMiss(map, m_caster, target, m_spellInfo->Id, true,
+                        uint8(targetInfo.missCondition), 0);
+    }
 }
 
 void Spell::WriteAmmoToPacket(WorldPacket* data)
@@ -5280,6 +5326,9 @@ void Spell::ExecuteLogEffectInterruptCast(uint8 effIndex, Unit* victim, uint32 s
     InitEffectExecuteData(effIndex);
     *m_effectExecuteData[effIndex] << victim->GetPackGUID();
     *m_effectExecuteData[effIndex] << uint32(spellId);
+
+    if (Map* map = m_caster->FindMap(); map && map->IsCombatLoggingEnabled())
+        sScriptMgr->OnCombatLogDispel(map, m_caster, victim, m_spellInfo->Id, spellId, CombatLogDispelOp::Interrupt);
 }
 
 void Spell::ExecuteLogEffectDurabilityDamage(uint8 effIndex, Unit* victim, int32 itemId, int32 slot)
@@ -6255,7 +6304,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
     if (m_caster->IsMounted() && m_caster->IsPlayer() && !HasTriggeredCastFlag(TRIGGERED_IGNORE_CASTER_MOUNTED_OR_ON_VEHICLE) &&
             !m_spellInfo->IsPassive() && !m_spellInfo->HasAttribute(SPELL_ATTR0_ALLOW_WHILE_MOUNTED) && !divineSteed &&
             !tinkerMechsuit &&
-            !(m_caster->getClass() == CLASS_STARCALLER && m_caster->HasAura(704772) && !m_caster->IsInFlight()))
+            !(m_caster->getClass() == CLASS_STARCALLER && (m_caster->HasAura(704772) || m_caster->HasAura(707752)) &&
+                !m_caster->IsInFlight()))
     {
         if (m_caster->IsInFlight())
             return SPELL_FAILED_NOT_ON_TAXI;

@@ -45,6 +45,7 @@ import hit_ratio_amounts
 import hit_ratio_avoided
 import hit_ratio_mean_ratio
 import hit_ratio_stat_slope
+import hit_ratio_swing_cast
 import hit_ratio_versus
 import hit_ratio_void
 from expiry import BEHAVIOUR_EXPIRY, EXPIRY_KIND, combined_status, expiry_readings, fixture_note
@@ -62,9 +63,10 @@ from proc_critical import (EXCLUSIONS as CRITICAL_EXCLUSIONS, control_verdict as
 from proc_target_state import missing as target_state_missing
 from proc_stacks import (STACK_EVENTS, baseline_held as stack_baseline_held, capped as stack_capped,
                          part_offset as stack_part_offset)
-from procs import (ADD_FLAT_MODIFIER, AMBIGUOUS_TOOLTIP, CAST, CHANCE_KIND, CHANCE_REDUCTION, DELTA_CHECK,
-                   DELTA_SANITY_FACTOR, PER_STACK_CHANCE, PER_TRIGGER, PERCENT_KIND, PROC_CHECK, PROC_ENERGIZE_CHECK,
-                   SPELL_AURA_DUMMY, SPELLMOD_CHANCE_OF_SUCCESS, STRIKER_SPELL_TRIALS, TAKEN_HIT_BLOCK_GUARDS,
+from procs import (ADD_FLAT_MODIFIER, ADD_PCT_MODIFIER, AMBIGUOUS_TOOLTIP, CAST, CHANCE_KIND, CHANCE_REDUCTION,
+                   DELTA_CHECK, DELTA_SANITY_FACTOR, PER_STACK_CHANCE, PER_STACK_MODE, PERCENT_OF_BASE, PER_TRIGGER,
+                   PERCENT_KIND, PROC_CHECK, PROC_ENERGIZE_CHECK, SPELL_AURA_DUMMY, SPELLMOD_CHANCE_OF_SUCCESS,
+                   STRIKER_SPELL_TRIALS, TAKEN_HIT_BLOCK_GUARDS,
                    UNBLOCKED_DAMAGE, VOLLEY_ICD, VOLLEY_RESIDUAL, chance_of, event_chance, logged_volley_odds,
                    rate_band, residual_note, wilson_interval)
 from profile import (DBC_DIR, WEAPON_REQUIREMENT_FIELDS, armed, caster_stats_from, known_aura_label, probe_aura_label,
@@ -107,6 +109,7 @@ MAP_UPDATE_INTERVAL_MS = 10.0
 MAP_UPDATE_CARRY_IN_MS = MAP_UPDATE_INTERVAL_MS - 1.0
 CARRY_IN_MAX_RELATIVE = 0.01
 AURA_DURATION_MAP_UPDATE_CARRY_IN_KEY = 'aura_duration_map_update_carry_in'
+ROLLED_DONE_DAMAGE_FOLD_KEY = 'rolled_done_damage_fold'
 MINIMUM_BETWEEN_PARTS = 10
 ARMOR_PROBE_DAMAGE = 1000.0
 MAGNITUDE_RATIO_TOLERANCE = 0.05
@@ -172,6 +175,7 @@ DETERMINISTIC_STAT_METRICS = frozenset({'stat', 'stat_exact', 'armor', 'combat_r
 PERCENT_PATH_METRICS = frozenset({'stat', 'armor', 'max_health', 'max_power', 'resistance'})
 PERCENT_PATH_RELATIONS = frozenset({'scale'})
 ENGINE_ROUNDING = 'engine_rounding'
+PASSIVE_STAT_EXACT_BEFORE = 'passive_stat_exact_before'
 PER_LEVEL_ROUNDING = 'per_level_rounding'
 PER_LEVEL_UNMODELLED = 'per-level truncation, engine computation not modelled'
 PER_LEVEL_TERM_TOLERANCE = 1e-3
@@ -628,6 +632,15 @@ def aura_duration_map_update_carry_in(class_file: dict | None) -> bool:
     return enabled
 
 
+def rolled_done_damage_fold(class_file: dict | None) -> bool:
+    if not class_file or ROLLED_DONE_DAMAGE_FOLD_KEY not in class_file:
+        return False
+    enabled = class_file[ROLLED_DONE_DAMAGE_FOLD_KEY]
+    if type(enabled) is not bool:
+        raise ValueError(f'{ROLLED_DONE_DAMAGE_FOLD_KEY} must be a boolean')
+    return enabled
+
+
 def map_update_carry_in_ms(max_step_ms: float) -> float:
     return MAP_UPDATE_CARRY_IN_MS if max_step_ms < MAP_UPDATE_INTERVAL_MS else 0.0
 
@@ -736,7 +749,7 @@ def planned_reads(expectation: Expectation, tokens: Tokens, tooltips: TooltipSou
 
 
 def judge_roll(base: Verdict, expectation: Expectation, run: Run, measured: float, tokens: Tokens,
-               tooltips: TooltipSource, index: int, rolls: range) -> Verdict:
+               tooltips: TooltipSource, index: int, rolls: range, fold: 'DoneDamageFold | None' = None) -> Verdict:
     token = tokens.readout.values[index]
     plain = PLAIN_TOKEN.fullmatch(token.text)
     spell_id, effect = token_effect(expectation)
@@ -805,23 +818,32 @@ def judge_roll(base: Verdict, expectation: Expectation, run: Run, measured: floa
             values = unpowered_values
     truncated_terms = terms.truncated if terms else 0
     allowance = TRUNCATED_READ * (1 + truncated_terms)
+    fold = fold if not terms else None
+    factor = fold.factor if fold else 1.0
+    fold_note = fold.text if fold else ''
+    if fold:
+        values = [value * factor for value in values]
+        allowance = allowance * factor + TRUNCATED_READ
     mean, expected, sigma = fmean(reads), fmean(values), pstdev(values)
     needed = mean_samples(values)
     if needed is not None and placeholder_sample_count(tooltips, spell_id, effect):
         needed = min(needed, planned_reads(expectation, tokens, tooltips, index, spell_id, effect, rolls))
     per_tick_note = f' (divided by {ticks:g} ticks)' if ticks else ''
     roll = (f'{token.text}{trigger_note}{per_tick_note} over the roll {rolls.start}..{rolls.stop - 1} of effect {effect}: '
-            f'{min(values):g} to {max(values):g}{block_note}, uniform mean {expected:.3f} sigma {sigma:.3f}; '
+            f'{min(values):g} to {max(values):g}{block_note}{fold_note}, uniform mean {expected:.3f} '
+            f'sigma {sigma:.3f}; '
             f'{len(reads)} spell_effect_value reads '
             f'(each one SpellEffectInfo::CalcValue roll{"; " + terms.text() if terms else ""}), mean {mean:.3f}')
     detail = {'reads': len(reads), 'reads_needed': needed,
               **({BONUS_DATA: terms.detail()} if terms else {}),
-              **({TRIGGER_WITH_VALUE: trigger_detail} if trigger_detail is not None else {})}
+              **({TRIGGER_WITH_VALUE: trigger_detail} if trigger_detail is not None else {}),
+              **({DONE_DAMAGE_FOLD: {'factor': fold.factor, 'modifiers': fold.labels}} if fold else {})}
     per_level = per_level_loss(tooltips, spell_id, effect, tokens.caster.level)
     unmodelled = (per_level_model_gap(base.label, run, tooltips, expectation, tokens, index, rolls.start, per_level)
                   if per_level and per_level.loss else None)
-    engine = [value - per_level.loss for value in values] if per_level and per_level.loss and not unmodelled else None
-    rounded, outside = truncation_reads(values, reads, allowance, not truncated_terms)
+    engine = ([value - per_level.loss * factor for value in values]
+              if per_level and per_level.loss and not unmodelled else None)
+    rounded, outside = truncation_reads(values, reads, allowance, not truncated_terms and not fold)
     lowered = {read: value for read, value in zip(map(engine_truncation, engine), engine)} if engine else {}
     if engine and set(lowered) == {engine_truncation(value) for value in values}:
         engine, lowered = None, {}
@@ -876,8 +898,8 @@ def judge_roll(base: Verdict, expectation: Expectation, run: Run, measured: floa
     tolerated_note = '; outside the 99% interval but within 5% of expected: tolerated' if status == 'tolerated' else ''
     rounding_note = ('; known engine rounding, int32 truncation: ' + ', '.join(
         f'{value:g} truncates to {read:g}' for read, value in sorted(rounded.items()))
-        + ' at SpellEffectInfo::CalcValue (SpellInfo.cpp:592)') if rounded and not truncated_terms else ''
-    if rounded and truncated_terms:
+        + ' at SpellEffectInfo::CalcValue (SpellInfo.cpp:592)') if rounded and not truncated_terms and not fold else ''
+    if rounded and (truncated_terms or fold):
         rounding_note = (f'; known engine rounding: reads {sorted(rounded)} lie below the formula range by at most '
                          f'{allowance:g}')
     return replace(base, status=status, measured=mean, expected=expected, low=low, high=high, detail=detail,
@@ -1070,8 +1092,10 @@ def judge_token(base: Verdict, expectation: Expectation, run: Run, measured: flo
     if effect is not None:
         base_points, die_sides = tooltips.effect_points(*effect)
         if die_sides not in FIXED_DIE_SIDES:
+            roll_fold = (done_damage_fold(expectation, run, tooltips, effect, known_modifiers)
+                         if rolled_done_damage_fold(getattr(tooltips, 'class_file', None)) else None)
             return judge_roll(base, expectation, run, measured, tokens, tooltips, index,
-                              roll_range(base_points, die_sides))
+                              roll_range(base_points, die_sides), roll_fold)
         if not ticks:
             carried = judge_trigger_with_value(base, expectation, measured, tokens, tooltips, index, effect)
             if carried is not None:
@@ -1557,7 +1581,15 @@ def stated_chance(manifest: dict, run: Run, expectation: Expectation, tooltips: 
     if expectation.model.get('chance_modifiers') or expectation.model.get('chance_modifier_points'):
         chance = min(100.0, chance)
     per_stack = expectation.model.get(PER_STACK_CHANCE)
-    if per_stack:
+    if per_stack and per_stack.get(PER_STACK_MODE) == PERCENT_OF_BASE:
+        aura, effect = per_stack['aura'], per_stack['effect']
+        if tooltips.spell_field(aura, f'EffectApplyAuraName[{effect}]') != ADD_PCT_MODIFIER \
+                or tooltips.spell_field(aura, f'EffectMiscValue[{effect}]') != SPELLMOD_CHANCE_OF_SUCCESS:
+            return replace(base, measured=measured, explanation=f'{aura} Effect[{effect}] is no longer a percent '
+                                                                f'SPELLMOD_CHANCE_OF_SUCCESS modifier')
+        base_points, sides = tooltips.effect_points(aura, effect)
+        chance = min(100.0, chance * (1 + (base_points + sides) * per_stack['stacks'] / 100))
+    elif per_stack:
         points = chance_of(tooltips.read(per_stack['tooltip'], caster).values, per_stack['token'], PERCENT_KIND)
         if points is None:
             return replace(base, measured=measured, explanation=f'the tooltip of {per_stack["tooltip"]} no longer '
@@ -3445,6 +3477,33 @@ def engine_rounding_verdict(base: Verdict, model: dict, before: float, delta: fl
                                f'{before + delta:g}, one below the stated {before + stated:g}')
 
 
+def exact_before_verdict(base: Verdict, manifest: dict, run: Run, model: dict, before: float, delta: float,
+                         value: float, context: str) -> Verdict | None:
+    if (manifest['class_file'].get(PASSIVE_STAT_EXACT_BEFORE) is not True or model['metric'] not in TRUNCATED_METRICS
+            or model['relation'] not in PERCENT_PATH_RELATIONS):
+        return None
+    exact_before = run.values.get(model.get('exact_before_label'))
+    exact_after = run.values.get(model.get('exact_after_label'))
+    if exact_before is None or exact_after is None:
+        return None
+    computed = engine_percent_value(exact_before, value)
+    expected = float(math.trunc(computed)) - before
+    exact_expected = exact_before * value / 100
+    exact_delta = exact_after - exact_before
+    reading_ok = abs(delta - expected) <= FLOAT_EPSILON
+    exact_ok = abs(exact_delta - exact_expected) <= FRACTIONAL_FLOOR + FLOAT_EPSILON
+    factor = engine_percent_factor(value)
+    return replace(base, status='ok' if reading_ok and exact_ok else 'alert', measured=delta, expected=expected,
+                   low=expected, high=expected,
+                   explanation=f'{context}; scale of the pre-truncation {model["metric"]} '
+                               f'({PASSIVE_STAT_EXACT_BEFORE}): exact before {exact_before!r} x the float factor '
+                               f'{factor!r} is {computed!r}, truncated to {math.trunc(computed)}, so the integer '
+                               f'reading moves from {before:g} by {expected:+g}: measured {delta:+g}; exact after '
+                               f'{exact_after!r}, exact delta {exact_delta:+.6g} against {exact_expected:+.6g}; '
+                               f'the integer delta must equal the truncated one and |exact delta - expected| <= '
+                               f'{FRACTIONAL_FLOOR:g}')
+
+
 def change(before: float, delta: float) -> str:
     return f'{100 * delta / before:+.4g}%' if before else f'{delta:+.6g}'
 
@@ -4105,7 +4164,8 @@ def judged_metric_delta(base: Verdict, run: Run, model: dict) -> Verdict:
     if 'expected_ratio' in model:
         return metric_ratio_verdict(base, model, before, after, before_expected, float(model['expected_ratio']),
                                     tolerance)
-    before_ok = abs(before - before_expected) <= tolerance
+    floor = model.get('before_at_least')
+    before_ok = before >= float(floor) if floor is not None else abs(before - before_expected) <= tolerance
     at_least = model.get('after_at_least')
     at_most = model.get('after_at_most')
     after_ok = after >= float(at_least) if at_least is not None else abs(after - expected) <= tolerance
@@ -4129,8 +4189,9 @@ def judged_metric_delta(base: Verdict, run: Run, model: dict) -> Verdict:
     after_text = f'at least {float(at_least):g}' if at_least is not None else f'{expected:g}'
     if at_most is not None:
         after_text += f' and at most {float(at_most):g}'
+    before_text = f'at least {float(floor):g}' if floor is not None else f'{before_expected:g}'
     explanation = (f'{model["metric"]} measured {before:g} before the learn (expected '
-                   f'{before_expected:g}) and {after:g} after (expected {after_text}); match within '
+                   f'{before_text}) and {after:g} after (expected {after_text}); match within '
                    f'{tolerance:g} required' + expired_explanation)
     explanation += (', wide enough to absorb IEEE-754 float32 round-trip noise on a ratio metric '
                     '(observed ~1e-7) but far below any real defect in this family of checks, with no '
@@ -5418,6 +5479,8 @@ def behaviour_hit_ratio_verdict(base: Verdict, run: Run | list[Run], model: dict
                      else hit_ratio_series(part, model['reads'][arm]))
             if isinstance(found, str):
                 return replace(base, explanation=found)
+            if model.get(hit_ratio_swing_cast.NAME):
+                found = hit_ratio_swing_cast.landed(*found)
             if 'health_reads' in model:
                 found = health_loss_series(part, model['health_reads'][arm], float(model['health_set']), found[1])
                 if isinstance(found, str):
@@ -6130,6 +6193,11 @@ def taken_counts_arm(run: Run, arm: dict, model: dict) -> tuple[list[dict] | str
                   if delta[a] != delta[b]]
         if wrong:
             faults.append(f'{arm["name"]} trial {trial}: {", ".join(wrong)}')
+    for name, (low, high) in arm.get('sum_bands', {}).items():
+        total = sum(delta[name] for delta in judged)
+        if judged and not low <= total <= high:
+            faults.append(f'{arm["name"]} {name} {total:g} over {len(judged)} judged trials (must be {low:g} to '
+                          f'{high:g})')
     return judged, faults
 
 
@@ -6444,6 +6512,9 @@ def passive_verdict(manifest: dict, entry: dict, run: Run | None, expectation: E
         return judge_combined(base, manifest, run, model, partners, readings, before, delta, context,
                               tooltips.read(rank_id, caster).values, tooltips, rank_id)
     if len(readings) == 1:
+        from_exact = exact_before_verdict(base, manifest, run, model, before, delta, value, context)
+        if from_exact is not None:
+            return from_exact
         rounded = engine_rounding_verdict(base, model, before, delta, value, readings[0], context)
         if rounded is not None:
             return rounded
