@@ -284,6 +284,9 @@ class npc_ascension_witch_doctor : public ScriptedAI
             me->SetOwnerGUID(_owner);
             me->SetCreatorGUID(_owner);
             me->SetFaction(player->GetFaction());
+            me->m_ControlledByPlayer = true;
+            me->SetUnitFlag(UNIT_FLAG_PLAYER_CONTROLLED);
+            me->SetByteValue(UNIT_FIELD_BYTES_2, 1, player->GetByteValue(UNIT_FIELD_BYTES_2, 1));
             me->SetLevel(player->GetLevel());
             me->SetMaxHealth(std::max(5u, uint32(player->GetLevel()) * 10));
             me->SetHealth(me->GetMaxHealth());
@@ -454,8 +457,8 @@ class npc_ascension_witch_doctor : public ScriptedAI
         if (!player->IsInCombat())
             return nullptr;
         Unit* target = player->GetSelectedUnit();
-        if (target && player->IsValidAttackTarget(target) && me->IsWithinDistInMap(target, 30.0f) &&
-            me->IsWithinLOSInMap(target))
+        if (target && player->IsValidAttackTarget(target) && player->IsInCombatWith(target) &&
+            me->IsWithinDistInMap(target, 30.0f) && me->IsWithinLOSInMap(target))
             return target;
         for (Unit* unit : Nearby(me, 30.0f))
             if (player->IsValidAttackTarget(unit) && player->IsInCombatWith(unit) && me->IsWithinLOSInMap(unit))
@@ -470,7 +473,7 @@ class npc_ascension_witch_doctor : public ScriptedAI
             me->DespawnOrUnsummon();
             return;
         }
-        if (player->getClass() == CLASS_WITCH_DOCTOR)
+        if (player->getClass() == CLASS_WITCH_DOCTOR || me->GetEntry() == NpcHauntVisage)
             me->SetByteValue(UNIT_FIELD_BYTES_2, 1, player->GetByteValue(UNIT_FIELD_BYTES_2, 1));
         if (me->GetEntry() == NpcHauntVisage)
             return;

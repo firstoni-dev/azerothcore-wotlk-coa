@@ -3,6 +3,8 @@
 #include "AscensionPooledVitality.h"
 #include "AscensionRealmClock.h"
 #include "DBCStores.h"
+#include "DynamicObject.h"
+#include "GameTime.h"
 #include "Group.h"
 #include "Log.h"
 #include "Map.h"
@@ -19,12 +21,15 @@
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
 #include "ThreatManager.h"
+#include "Timer.h"
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <list>
 #include <utility>
 #include <limits>
+#include <mutex>
+#include <unordered_map>
 #include <vector>
 
 namespace
@@ -139,6 +144,7 @@ enum BloodmageTalentSpells : uint32
     SPELL_SHADOW_VIGIL = 806182,
     SPELL_AORTIC_AEGIS = 806274,
     SPELL_BLOOD_TRAIL = 804857,
+    SPELL_TRAIL_OF_BLOOD = 804859,
     SPELL_ANIMATED_BLOOD_HEAL = 592015,
     SPELL_BLOOD_MARK = 707624,
     SPELL_BLOOD_MARK_AURA = 707625,
@@ -501,7 +507,10 @@ struct npc_ascension_animated_blood : public ScriptedAI
         Unit* owner = summoner ? summoner->ToUnit() : nullptr;
         if (!owner || !owner->IsInCombat())
             return;
-        if (Unit* target = owner->GetVictim(); target && me->CanStartAttack(target, true))
+        Unit* target = owner->GetVictim();
+        if (!target || (owner->IsPlayer() && !owner->IsInCombatWith(target)))
+            target = owner->getAttackerForHelper();
+        if (target && me->CanStartAttack(target, true))
             AttackStart(target);
     }
 
@@ -873,7 +882,7 @@ class aura_ascension_bloodmage_blood_scent : public AuraScript
         PreventDefaultAction();
         if (int32 amount = BloodmageProcShare(effect, event))
             GetTarget()->CastCustomSpell(SPELL_BLOOD_SCENT_LEECH, SPELLVALUE_BASE_POINT0, amount,
-                event.GetActionTarget(), TRIGGERED_FULL_MASK);
+                event.GetActionTarget(), TRIGGERED_FULL_MASK, nullptr, effect);
     }
 
     void Register() override
@@ -1692,6 +1701,30 @@ class spell_ascension_bloodmage_lunge : public SpellScript
     }
 };
 
+constexpr size_t MaxBloodOrbs = 6;
+std::mutex BloodOrbMutex;
+std::unordered_map<ObjectGuid, std::vector<ObjectGuid>> ActiveBloodOrbs;
+
+bool IsLiveBloodOrb(Creature* creature, ObjectGuid ownerGuid)
+{
+    TempSummon const* temp = creature ? creature->ToTempSummon() : nullptr;
+    return temp && creature->IsInWorld() && creature->IsAlive() &&
+        temp->GetSummonType() != TEMPSUMMON_DESPAWNED &&
+        creature->GetEntry() == NPC_BLOOD_ORB && creature->GetOwnerGUID() == ownerGuid;
+}
+
+class bloodmage_blood_orb_lifecycle : public PlayerScript
+{
+public:
+    bloodmage_blood_orb_lifecycle() : PlayerScript("bloodmage_blood_orb_lifecycle", {PLAYERHOOK_ON_LOGOUT}) { }
+
+    void OnPlayerLogout(Player* player) override
+    {
+        std::lock_guard<std::mutex> lock(BloodOrbMutex);
+        ActiveBloodOrbs.erase(player->GetGUID());
+    }
+};
+
 class spell_ascension_bloodmage_blood_orb_spawn : public SpellScript
 {
     PrepareSpellScript(spell_ascension_bloodmage_blood_orb_spawn);
@@ -1704,12 +1737,51 @@ class spell_ascension_bloodmage_blood_orb_spawn : public SpellScript
         if (!player || duration <= 0)
             return;
 
+        ObjectGuid const ownerGuid = player->GetGUID();
+        std::vector<ObjectGuid> tracked;
+        {
+            std::lock_guard<std::mutex> lock(BloodOrbMutex);
+            auto itr = ActiveBloodOrbs.find(ownerGuid);
+            if (itr != ActiveBloodOrbs.end())
+                tracked = itr->second;
+        }
+
+        std::vector<Creature*> liveOrbs;
+        liveOrbs.reserve(tracked.size() + 1);
+        for (ObjectGuid guid : tracked)
+            if (Creature* creature = ObjectAccessor::GetCreature(*player, guid))
+                if (IsLiveBloodOrb(creature, ownerGuid))
+                    liveOrbs.push_back(creature);
+
         player->ApplySpellMod(GetSpellInfo()->Id, SPELLMOD_DURATION, duration);
         Position const position =
             player->GetRandomPoint(*player, GetSpellInfo()->Effects[index].CalcRadius(player));
         if (TempSummon* orb = player->SummonCreature(NPC_BLOOD_ORB, position, TEMPSUMMON_TIMED_DESPAWN,
             uint32(duration)))
+        {
+            orb->SetOwnerGUID(ownerGuid);
             orb->SetUInt32Value(UNIT_CREATED_BY_SPELL, GetSpellInfo()->Id);
+            if (IsLiveBloodOrb(orb, ownerGuid))
+                liveOrbs.push_back(orb);
+        }
+
+        while (liveOrbs.size() > MaxBloodOrbs)
+        {
+            liveOrbs.front()->DespawnOrUnsummon();
+            liveOrbs.erase(liveOrbs.begin());
+        }
+
+        std::vector<ObjectGuid> kept;
+        kept.reserve(liveOrbs.size());
+        for (Creature* creature : liveOrbs)
+            if (IsLiveBloodOrb(creature, ownerGuid))
+                kept.push_back(creature->GetGUID());
+
+        std::lock_guard<std::mutex> lock(BloodOrbMutex);
+        if (player->IsInWorld() && !kept.empty())
+            ActiveBloodOrbs[ownerGuid] = std::move(kept);
+        else
+            ActiveBloodOrbs.erase(ownerGuid);
     }
 
     void Register() override
@@ -1972,6 +2044,173 @@ class aura_ascension_bloodmage_aortic_aegis : public AuraScript
     }
 };
 
+constexpr uint32 MaxBloodTrailPools = 8;
+constexpr float BloodTrailOverlapRange = 2.5f;
+constexpr uint32 BloodTrailRefreshCooldownMs = 1200;
+
+struct BloodTrailPool
+{
+    ObjectGuid guid;
+    uint32 mapId;
+    uint32 instanceId;
+};
+
+std::mutex bloodTrailMutex;
+std::unordered_map<ObjectGuid, std::vector<BloodTrailPool>> bloodTrailPools;
+
+void RememberBloodTrailPool(ObjectGuid casterGuid, DynamicObject const* pool)
+{
+    if (!casterGuid || !pool)
+        return;
+    std::lock_guard<std::mutex> lock(bloodTrailMutex);
+    bloodTrailPools[casterGuid].push_back({pool->GetGUID(), pool->GetMapId(), pool->GetInstanceId()});
+}
+
+void ForgetBloodTrailPool(ObjectGuid casterGuid, ObjectGuid poolGuid, uint32 mapId, uint32 instanceId)
+{
+    if (!casterGuid || !poolGuid)
+        return;
+    std::lock_guard<std::mutex> lock(bloodTrailMutex);
+    auto itr = bloodTrailPools.find(casterGuid);
+    if (itr == bloodTrailPools.end())
+        return;
+    auto& entries = itr->second;
+    entries.erase(std::remove_if(entries.begin(), entries.end(),
+        [poolGuid, mapId, instanceId](BloodTrailPool const& entry)
+        {
+            return entry.guid == poolGuid && entry.mapId == mapId && entry.instanceId == instanceId;
+        }), entries.end());
+    if (entries.empty())
+        bloodTrailPools.erase(itr);
+}
+
+class spell_ascension_bloodmage_blood_trail : public SpellScript
+{
+    PrepareSpellScript(spell_ascension_bloodmage_blood_trail);
+
+    bool Validate(SpellInfo const* info) override
+    {
+        return info && info->Id == SPELL_BLOOD_TRAIL &&
+            info->Effects[EFFECT_1].Effect == SPELL_EFFECT_PERSISTENT_AREA_AURA;
+    }
+
+    void HandlePool(SpellEffIndex effIndex)
+    {
+        Unit* caster = GetCaster();
+        if (caster && caster->GetEntry() == WORLD_TRIGGER)
+            caster = GetOriginalCaster();
+        WorldLocation const* dest = GetHitDest();
+        Map* map = caster ? caster->FindMap() : nullptr;
+        if (!caster || !dest || !map || !caster->IsInWorld() ||
+            !ObjectAccessor::GetUnit(*caster, caster->GetGUID()) || !dest->IsPositionValid())
+            return;
+
+        struct LivePool
+        {
+            BloodTrailPool entry;
+            DynamicObject* dyn;
+            int32 duration;
+            uint32 ageMs;
+            bool overlaps;
+        };
+
+        std::vector<DynamicObject*> toRemove;
+        bool suppress = false;
+        ObjectGuid const casterGuid = caster->GetGUID();
+        uint32 const mapId = map->GetId();
+        uint32 const instanceId = map->GetInstanceId();
+        uint32 const nowMs = uint32(GameTime::GetGameTimeMS().count());
+
+        {
+            std::lock_guard<std::mutex> lock(bloodTrailMutex);
+            auto itr = bloodTrailPools.find(casterGuid);
+            if (itr != bloodTrailPools.end())
+            {
+                std::vector<LivePool> live;
+                live.reserve(itr->second.size());
+                for (BloodTrailPool const& entry : itr->second)
+                {
+                    if (entry.mapId != mapId || entry.instanceId != instanceId)
+                        continue;
+                    DynamicObject* dyn = map->GetDynamicObject(entry.guid);
+                    if (!dyn || !dyn->IsInWorld() || dyn->GetSpellId() != SPELL_BLOOD_TRAIL ||
+                        dyn->GetCasterGUID() != casterGuid)
+                        continue;
+                    uint32 const ageMs = getMSTimeDiff(dyn->GetUInt32Value(DYNAMICOBJECT_CASTTIME), nowMs);
+                    bool const overlaps = dyn->InSamePhase(caster) &&
+                        dyn->GetExactDist(dest) <= BloodTrailOverlapRange;
+                    live.push_back({entry, dyn, dyn->GetDuration(), ageMs, overlaps});
+                }
+
+                for (LivePool const& pool : live)
+                {
+                    if (pool.overlaps && pool.ageMs < BloodTrailRefreshCooldownMs)
+                    {
+                        suppress = true;
+                        break;
+                    }
+                }
+
+                if (suppress)
+                {
+                    if (live.empty())
+                        bloodTrailPools.erase(itr);
+                    else
+                    {
+                        itr->second.clear();
+                        for (LivePool const& pool : live)
+                            itr->second.push_back(pool.entry);
+                    }
+                }
+                else
+                {
+                    std::vector<LivePool> remaining;
+                    remaining.reserve(live.size());
+                    for (LivePool const& pool : live)
+                    {
+                        if (pool.overlaps)
+                            toRemove.push_back(pool.dyn);
+                        else
+                            remaining.push_back(pool);
+                    }
+
+                    while (remaining.size() >= MaxBloodTrailPools)
+                    {
+                        auto oldest = std::min_element(remaining.begin(), remaining.end(),
+                            [](LivePool const& a, LivePool const& b) { return a.duration < b.duration; });
+                        toRemove.push_back(oldest->dyn);
+                        remaining.erase(oldest);
+                    }
+
+                    if (remaining.empty())
+                        bloodTrailPools.erase(itr);
+                    else
+                    {
+                        itr->second.clear();
+                        for (LivePool const& pool : remaining)
+                            itr->second.push_back(pool.entry);
+                    }
+                }
+            }
+        }
+
+        if (suppress)
+        {
+            PreventHitDefaultEffect(effIndex);
+            return;
+        }
+
+        for (DynamicObject* dyn : toRemove)
+            dyn->Remove();
+    }
+
+    void Register() override
+    {
+        OnEffectHit += SpellEffectFn(spell_ascension_bloodmage_blood_trail::HandlePool,
+            EFFECT_1, SPELL_EFFECT_PERSISTENT_AREA_AURA);
+    }
+};
+
 class aura_ascension_bloodmage_blood_trail : public AuraScript
 {
     PrepareAuraScript(aura_ascension_bloodmage_blood_trail);
@@ -1980,6 +2219,27 @@ class aura_ascension_bloodmage_blood_trail : public AuraScript
     {
         return info && info->Id == SPELL_BLOOD_TRAIL &&
             info->Effects[EFFECT_1].IsAura(SPELL_AURA_PERIODIC_TRIGGER_SPELL);
+    }
+
+    bool Load() override
+    {
+        if (GetType() == DYNOBJ_AURA_TYPE)
+        {
+            if (DynamicObject const* pool = GetDynobjOwner())
+            {
+                _casterGuid = GetCasterGUID();
+                _poolGuid = pool->GetGUID();
+                _mapId = pool->GetMapId();
+                _instanceId = pool->GetInstanceId();
+                RememberBloodTrailPool(_casterGuid, pool);
+            }
+        }
+        return true;
+    }
+
+    void Unload() override
+    {
+        ForgetBloodTrailPool(_casterGuid, _poolGuid, _mapId, _instanceId);
     }
 
     void GuardCursedForm(AuraEffect const*)
@@ -1993,6 +2253,11 @@ class aura_ascension_bloodmage_blood_trail : public AuraScript
         OnEffectPeriodic += AuraEffectPeriodicFn(aura_ascension_bloodmage_blood_trail::GuardCursedForm,
             EFFECT_1, SPELL_AURA_PERIODIC_TRIGGER_SPELL);
     }
+
+    ObjectGuid _casterGuid;
+    ObjectGuid _poolGuid;
+    uint32 _mapId = 0;
+    uint32 _instanceId = 0;
 };
 
 class aura_ascension_bloodmage_aortic_assault : public AuraScript
@@ -2141,7 +2406,8 @@ public:
             info->Effects[EFFECT_0].Effect == SPELL_EFFECT_HEALTH_LEECH)
         {
             info->AscensionInheritsResolvedAmount = true;
-            info->AttributesEx3 |= SPELL_ATTR3_IGNORE_CASTER_MODIFIERS;
+            info->AscensionInheritsPowerScaling = true;
+            info->AttributesEx3 |= SPELL_ATTR3_IGNORE_CASTER_MODIFIERS | SPELL_ATTR3_SUPPRESS_CASTER_PROCS;
         }
 
         if (info->Id == SPELL_ATHERANNS_ANGUISH && info->Effects[EFFECT_1].IsAura(SPELL_AURA_SCHOOL_ABSORB) &&
@@ -2300,6 +2566,30 @@ public:
             Ascension::ClientSpellPatches::Instance().Register(info->Id);
         }
 
+        if (info->Id == SPELL_BLOOD_TRAIL &&
+            info->Effects[EFFECT_1].Effect == SPELL_EFFECT_PERSISTENT_AREA_AURA &&
+            info->Effects[EFFECT_1].IsAura(SPELL_AURA_PERIODIC_TRIGGER_SPELL))
+        {
+            info->AttributesCu |= SPELL_ATTR0_CU_ONLY_ONE_AREA_AURA;
+            info->AttributesEx2 |= SPELL_ATTR2_IGNORE_LINE_OF_SIGHT;
+            info->Effects[EFFECT_1].TargetA = info->Effects[EFFECT_0].TargetA;
+            info->Effects[EFFECT_0].Effect = 0;
+            info->Effects[EFFECT_0].ApplyAuraName = SPELL_AURA_NONE;
+            info->Effects[EFFECT_0].Amplitude = 0;
+            info->Effects[EFFECT_0].TriggerSpell = 0;
+            info->Effects[EFFECT_0].TargetA = SpellImplicitTargetInfo();
+            info->Effects[EFFECT_0].TargetB = SpellImplicitTargetInfo();
+            info->Effects[EFFECT_2].Effect = 0;
+            info->Effects[EFFECT_2].ApplyAuraName = SPELL_AURA_NONE;
+            info->Effects[EFFECT_2].Amplitude = 0;
+            info->Effects[EFFECT_2].TriggerSpell = 0;
+            info->Effects[EFFECT_2].TargetA = SpellImplicitTargetInfo();
+            info->Effects[EFFECT_2].TargetB = SpellImplicitTargetInfo();
+        }
+
+        if (info->Id == SPELL_TRAIL_OF_BLOOD)
+            info->AttributesEx2 |= SPELL_ATTR2_IGNORE_LINE_OF_SIGHT;
+
         if (info->Id != SPELL_VAMPIRIC_POOLS_LEECH ||
             info->Effects[EFFECT_0].Effect != SPELL_EFFECT_HEALTH_LEECH)
             return;
@@ -2347,6 +2637,7 @@ void AddSC_AscensionBloodmageTalents()
     new bloodmage_hunter_and_hunted_casts();
     new bloodmage_nightmare_casts();
     new bloodmage_blood_constructor();
+    new bloodmage_blood_orb_lifecycle();
     new bloodmage_talent_contracts();
     RegisterSpellScript(spell_ascension_bloodmage_sanguine_rupture);
     RegisterSpellScript(spell_ascension_animated_blood);
@@ -2381,7 +2672,8 @@ void AddSC_AscensionBloodmageTalents()
     RegisterSpellScript(aura_ascension_bloodmage_ultra_instinct);
     RegisterSpellScript(aura_ascension_bloodmage_shadow_vigil);
     RegisterSpellScript(aura_ascension_bloodmage_aortic_aegis);
-    RegisterSpellScript(aura_ascension_bloodmage_blood_trail);
+    RegisterSpellAndAuraScriptPairWithArgs(spell_ascension_bloodmage_blood_trail,
+        aura_ascension_bloodmage_blood_trail, "aura_ascension_bloodmage_blood_trail");
     RegisterSpellScript(aura_ascension_bloodmage_aortic_assault);
     RegisterSpellScript(aura_ascension_bloodmage_blood_howl);
     RegisterSpellScript(aura_ascension_bloodmage_blood_feast);
