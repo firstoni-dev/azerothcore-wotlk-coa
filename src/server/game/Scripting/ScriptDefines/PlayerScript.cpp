@@ -88,6 +88,11 @@ void ScriptMgr::OnPlayerPVPFlagChange(Player* player, bool state)
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_PLAYER_PVP_FLAG_CHANGE, script->OnPlayerPVPFlagChange(player, state));
 }
 
+bool ScriptMgr::OnPlayerCanBePvPFlagged(Player* player)
+{
+    CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_CAN_BE_PVP_FLAGGED, !script->OnPlayerCanBePvPFlagged(player));
+}
+
 void ScriptMgr::OnPlayerCreatureKill(Player* killer, Creature* killed)
 {
     CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_CREATURE_KILL, script->OnPlayerCreatureKill(killer, killed));
@@ -183,9 +188,9 @@ bool ScriptMgr::OnPlayerHoldsTankOrHealerRole(Player const* player)
         script->OnPlayerHoldsTankOrHealerRole(player));
 }
 
-void ScriptMgr::OnPlayerHonorableKillingBlow(Player* killer, Player* victim)
+void ScriptMgr::OnPlayerHonorableKillingBlow(Player* killer, Player* victim, bool directPlayerKill)
 {
-    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_HONORABLE_KILLING_BLOW, script->OnPlayerHonorableKillingBlow(killer, victim));
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_HONORABLE_KILLING_BLOW, script->OnPlayerHonorableKillingBlow(killer, victim, directPlayerKill));
 }
 
 bool ScriptMgr::OnPlayerReputationChange(Player* player, uint32 factionID, int32& standing, bool incremental)
@@ -1066,6 +1071,12 @@ void ScriptMgr::OnPlayerBankWithdraw(Player* player, uint8 kind)
 bool ScriptMgr::OnPlayerEnvironmentalDamage(Player* player, uint32 type, uint32 damage)
 {
     CALL_ENABLED_BOOLEAN_HOOKS(PlayerScript, PLAYERHOOK_ON_PLAYER_ENVIRONMENTAL_DAMAGE, !script->OnPlayerEnvironmentalDamage(player, type, damage));
+}
+
+void ScriptMgr::OnPlayerModifyEnvironmentalDamage(Player* player, uint32 type, uint32& damage, uint32& absorb)
+{
+    CALL_ENABLED_HOOKS(PlayerScript, PLAYERHOOK_ON_MODIFY_ENVIRONMENTAL_DAMAGE,
+        script->OnPlayerModifyEnvironmentalDamage(player, type, damage, absorb));
 }
 
 bool ScriptMgr::OnPlayerBreathInverted(Player* player)

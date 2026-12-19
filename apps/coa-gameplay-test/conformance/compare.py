@@ -67,8 +67,8 @@ from procs import (ADD_FLAT_MODIFIER, ADD_PCT_MODIFIER, AMBIGUOUS_TOOLTIP, CAST,
                    DELTA_CHECK, DELTA_SANITY_FACTOR, PER_STACK_CHANCE, PER_STACK_MODE, PERCENT_OF_BASE, PER_TRIGGER,
                    PERCENT_KIND, PROC_CHECK, PROC_ENERGIZE_CHECK, SPELL_AURA_DUMMY, SPELLMOD_CHANCE_OF_SUCCESS,
                    STRIKER_SPELL_TRIALS, TAKEN_HIT_BLOCK_GUARDS,
-                   UNBLOCKED_DAMAGE, VOLLEY_ICD, VOLLEY_RESIDUAL, chance_of, event_chance, logged_volley_odds,
-                   rate_band, residual_note, wilson_interval)
+                   UNBLOCKED_DAMAGE, VOLLEY_ICD, VOLLEY_RESIDUAL, chance_of, event_chance, literal_chance,
+                   logged_volley_odds, rate_band, residual_note, wilson_interval)
 from profile import (DBC_DIR, WEAPON_REQUIREMENT_FIELDS, armed, caster_stats_from, known_aura_label, probe_aura_label,
                      require_server_sha, server_requirement)
 from questions import (DATA_ISSUE, READINGS_QUESTION, SERVER_BEHAVIOUR, TEXT_QUESTION, TOOLTIP_VALUE, asked, cleaned,
@@ -1552,8 +1552,14 @@ def stated_chance(manifest: dict, run: Run, expectation: Expectation, tooltips: 
     except KeyError as error:
         return replace(base, measured=measured, explanation=f'base measurement {error} is missing from {run.key}')
     shown = expectation.model.get('chance_spell', expectation.rank_id)
-    chance = chance_of(tooltips.read(shown, caster).values, expectation.displayed,
-                       expectation.model.get('chance_kind', CHANCE_KIND))
+    kind = expectation.model.get('chance_kind', CHANCE_KIND)
+    try:
+        literal = literal_chance(manifest['class_file'], {'chance_token': expectation.displayed}, shown) \
+            if kind == CHANCE_KIND else None
+    except ValueError:
+        literal = None
+    chance = literal if literal is not None else chance_of(tooltips.read(shown, caster).values,
+                                                           expectation.displayed, kind)
     if chance is None:
         return replace(base, measured=measured, explanation=f'the tooltip of {shown} no longer shows '
                                                             f'the chance token {expectation.displayed}')
@@ -2445,8 +2451,8 @@ def judge_minion_cooldown(parts: list[ProcPart]) -> Verdict:
     aura = expectation.spell_id
     base = Verdict(expectation.label, 'alert', None, None, None, None, '', first_entry['key'], expectation.spell_id,
                    expectation.rank_id, expectation.check)
-    expected = model['expected_delta_ms']
-    band = MINION_COOLDOWN_BAND * expected
+    base_expected = model['expected_delta_ms']
+    baseline_band = MINION_COOLDOWN_BAND * base_expected
     windows = {'baseline': [], 'measured': []}
     without_aura, unmeasured = [], []
     for _, run, part in parts:
@@ -2477,14 +2483,21 @@ def judge_minion_cooldown(parts: list[ProcPart]) -> Verdict:
     baseline = per_event(windows['baseline'])
     if baseline is None:
         return replace(base, status='unmeasured', explanation=f'no minion event in the baseline windows ({notes})')
-    if baseline[0] > band or baseline[1] < -band:
-        return replace(base, measured=baseline[1], expected=0.0, low=-band, high=band,
+    if baseline[0] > baseline_band or baseline[1] < -baseline_band:
+        return replace(base, measured=baseline[1], expected=0.0, low=-baseline_band, high=baseline_band,
                        explanation=f'{baseline[0]:g} to {baseline[1]:g} ms of cooldown per minion event over '
                                    f'{baseline[2]:g} events without the passive ({notes})')
     measured = per_event(windows['measured'])
     if measured is None:
         status = 'alert' if unmeasured and not without_aura else 'unmeasured'
         return replace(base, status=status, explanation=f'no minion event with the passive learned ({notes})')
+    if (proc_chance := model.get('proc_chance')) is not None:
+        expected = base_expected * float(proc_chance)
+        band = (MINION_COOLDOWN_BAND * expected
+                + 3.29 * base_expected * math.sqrt(float(proc_chance) * (1.0 - float(proc_chance)) / measured[2]))
+    else:
+        expected = base_expected
+        band = baseline_band
     low, high = expected - band, expected + band
     judged = replace(base, measured=measured[1], expected=expected, low=low, high=high)
     counts = (f'{measured[0]:g} to {measured[1]:g} ms of cooldown per {model["trial_metric"]} event over '
@@ -2494,6 +2507,10 @@ def judge_minion_cooldown(parts: list[ProcPart]) -> Verdict:
         return replace(judged, status='insufficient_trials',
                        explanation=f'{counts}; {len(windows["measured"])} windows, fewer than the '
                                    f'{model["minimum_trials"]} the check needs ({notes})')
+    if proc_chance is not None and (measured[2] < model['minimum_trials'] or low <= FLOAT_EPSILON):
+        return replace(judged, status='insufficient_trials',
+                       explanation=f'{counts}; {measured[2]:g} events too sparse to test a '
+                                   f'{float(proc_chance):g} proc chance ({notes})')
     status = 'ok' if measured[0] <= high + FLOAT_EPSILON and measured[1] >= low - FLOAT_EPSILON else 'alert'
     return replace(judged, status=status, explanation=f'{counts}; {expectation.rule} ({notes})')
 

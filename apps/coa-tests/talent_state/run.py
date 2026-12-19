@@ -63,6 +63,11 @@ int main(int, char** argv)
 {
     DbcDirectory = std::string(argv[1]) + "/";
     Check(LoadCoATalentData(), "catalog loads with the essence table");
+    Check(Find(2305) && Find(2305)->FreeUnlearn && Find(4025) && Find(4025)->FreeUnlearn &&
+              Find(4027) && Find(4027)->FreeUnlearn && Find(29543) && Find(29543)->FreeUnlearn &&
+              Find(29871) && Find(29871)->FreeUnlearn && Find(31117) && Find(31117)->FreeUnlearn &&
+              Find(29629) && !Find(29629)->FreeUnlearn && Find(30191) && !Find(30191)->FreeUnlearn,
+          "FreeUnlearn reads CharacterAdvancement.dbc byte offset 479 flag 0x2000");
 
     // Budgets: the client's local rule is one class point at 10, one specialization point at 11, alternating.
     std::uint32_t ae = 0, te = 0;
@@ -254,6 +259,15 @@ int main(int, char** argv)
     saved.Actions = { { 11, 804197 }, { 11, 801955 } };
     Check(!ParseSpecializationSlot(SpecializationSlotRecord(saved), restored),
           "slot records reject duplicated action buttons");
+
+    saved.Actions = { { 11, 561238, 561237 }, { 12, 561237 }, { 143, 0x40000001 } };
+    auto upgradedRecord = SpecializationSlotRecord(saved);
+    upgradedRecord.push_back(0);
+    Check(ParseSpecializationSlot(upgradedRecord, restored) && restored.Actions == saved.Actions,
+          "rewritten spell buttons retain the exact prior rank while ordinary spell and item buttons do not");
+    saved.Actions = { { 11, 561238, 561237 }, { 11, 561237 } };
+    Check(!ParseSpecializationSlot(SpecializationSlotRecord(saved), restored),
+          "an upgraded button with a fallback still occupies the original button index");
 
     ResetCredits const fresh{};
     UnlearnPrice const unlearn13 = UnlearnPriceAt(13, fresh);

@@ -57,6 +57,7 @@ public:
     int32 GetBaseAmount() const { return m_baseAmount; }
     int32 GetDieSides() const { return m_dieSides; }
     int32 GetAmplitude() const { return m_amplitude; }
+    void SetAmplitude(int32 amplitude) { m_amplitude = amplitude; }
 
     int32 GetMiscValueB() const;
     int32 GetMiscValue() const;
@@ -372,6 +373,10 @@ namespace Acore
         {
             SpellInfo const* spellProtoA = aurEffA->GetSpellInfo();
             SpellInfo const* spellProtoB = aurEffB->GetSpellInfo();
+
+            // CoA: Agonizing Presence staggers unabsorbed overflow after active shields
+            if (spellProtoA->Id == 807727 || spellProtoB->Id == 807727)
+                return spellProtoA->Id != 807727;
 
             // Wards
             if ((spellProtoA->SpellFamilyName == SPELLFAMILY_MAGE) ||

@@ -16,17 +16,20 @@
  */
 
 #include "AscensionBattlegroundCombat.h"
+#include "AscensionSmartHeal.h"
 #include "Battleground.h"
 #include "BattlegroundIC.h"
 #include "BattlegroundMgr.h"
 #include "BattlegroundSA.h"
 #include "CellImpl.h"
+#include "CharmInfo.h"
 #include "Containers.h"
 #include "DBCStores.h"
 #include <array>
 #include "Chat.h"
 #include "Common.h"
 #include "Creature.h"
+#include "CreatureAI.h"
 #include "DynamicObject.h"
 #include "Formulas.h"
 #include "GameObject.h"
@@ -351,14 +354,27 @@ void ResetAscensionCooldown(Player* player, uint32 spellId, bool resetCategory)
     if (!player || !spellId)
         return;
 
-    player->RemoveSpellCooldown(spellId, true);
-
+    // A reset on a spell with no cooldown has nothing to clear: skipping the
+    // clear as well keeps the client's shared global-cooldown sweep intact,
+    // and skipping the re-send avoids surfacing its remainder as a phantom
+    // spell cooldown starting after the real GCD.
+    bool cleared = player->HasSpellCooldown(spellId);
     uint32 category = 0;
     if (resetCategory)
         if (SpellInfo const* spellInfo = sSpellMgr->GetSpellInfo(spellId))
             if ((category = spellInfo->GetCategory()))
-                player->RemoveCategoryCooldown(category);
+            {
+                SpellCategoryStore::const_iterator categorySpells = sSpellsByCategoryStore.find(category);
+                if (categorySpells != sSpellsByCategoryStore.end())
+                    for (std::pair<bool, uint32> const& categorySpell : categorySpells->second)
+                        cleared = cleared || player->HasSpellCooldown(categorySpell.second);
+            }
+    if (!cleared)
+        return;
 
+    player->RemoveSpellCooldown(spellId, true);
+    if (category)
+        player->RemoveCategoryCooldown(category);
     ResendRemainingGlobalCooldowns(player, spellId, category);
 }
 
@@ -703,7 +719,9 @@ void Spell::EffectAscensionSpreadAura(SpellEffIndex effIndex)
         }
         targets.remove_if([&validRecipient](Unit* target) { return !validRecipient(target); });
         uint32 const limit = m_spellValue->MaxAffectedTargets;
-        if (preserveState || healingBounce)
+        if (friendly && preserveState && AscensionSmartHeal::IsPlayerOwnedCaster(caster))
+            AscensionSmartHeal::SelectUnits(targets, limit, AscensionSmartHeal::TieBreak::Deterministic, true);
+        else if (preserveState || healingBounce)
         {
             targets.sort([this, friendly, preserveState](Unit* first, Unit* second)
             {
@@ -873,7 +891,8 @@ void Spell::EffectAscensionRefreshAura(SpellEffIndex effIndex)
         return;
     }
 
-    int32 duration = effect.MiscValueB ? aura->GetDuration() + damage : damage;
+    int32 const oldDuration = aura->GetDuration();
+    int32 duration = effect.MiscValueB ? oldDuration + damage : damage;
     if (duration <= 0)
     {
         aura->Remove();
@@ -883,6 +902,11 @@ void Spell::EffectAscensionRefreshAura(SpellEffIndex effIndex)
     if (duration > aura->GetMaxDuration())
         aura->SetMaxDuration(duration);
     aura->SetDuration(duration);
+
+    if (!effect.MiscValueB || duration > oldDuration)
+        for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
+            if (AuraEffect* aurEff = aura->GetEffect(i); aurEff && aurEff->IsPeriodic())
+                aurEff->ResetTicks();
 }
 
 void Spell::EffectAscensionModifyAuraStacks(SpellEffIndex effIndex)
@@ -5122,6 +5146,51 @@ void Spell::EffectSanctuary(SpellEffIndex /*effIndex*/)
     if (!unitTarget)
         return;
 
+    UnitList targets;
+    Acore::AnyUnfriendlyUnitInObjectRangeCheck u_check(unitTarget, unitTarget, unitTarget->GetVisibilityRange()); // no VISIBILITY_COMPENSATION, distance is enough
+    Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(unitTarget, targets, u_check);
+    Cell::VisitObjects(unitTarget, searcher, unitTarget->GetVisibilityRange());
+
+    // Stop player-controlled attackers before CombatStop clears unitTarget's attacker state so pets
+    // drop their chase, active attack, and queued forced commands instead of immediately re-engaging.
+    if (unitTarget->IsPlayer())
+    {
+        for (Unit* enemy : targets)
+        {
+            Creature* creature = enemy->ToCreature();
+            if (!creature || creature == unitTarget ||
+                (!creature->IsControlledByPlayer() && !creature->GetCharmerOrOwnerPlayerOrPlayerItself()))
+                continue;
+
+            if (CharmInfo* charmInfo = creature->GetCharmInfo())
+            {
+                if (creature->GetVictim() == unitTarget || creature->GetTarget() == unitTarget->GetGUID() ||
+                    charmInfo->GetForcedTarget() == unitTarget->GetGUID())
+                {
+                    charmInfo->SetForcedSpell(0);
+                    charmInfo->SetForcedTargetGUID();
+                    if (CreatureAI* ai = creature->AI())
+                        ai->PetStopAttack();
+                }
+            }
+            else if (creature->GetVictim() == unitTarget || creature->GetTarget() == unitTarget->GetGUID())
+            {
+                creature->InterruptNonMeleeSpells(false);
+                creature->AttackStop();
+                creature->SetTarget(ObjectGuid::Empty);
+                if (!creature->IsTotem())
+                {
+                    if (Unit* owner = creature->GetCharmerOrOwner())
+                    {
+                        creature->GetMotionMaster()->Clear(false);
+                        creature->GetMotionMaster()->MoveFollow(
+                            owner, PET_FOLLOW_DIST, creature->GetFollowAngle(), MOTION_SLOT_ACTIVE);
+                    }
+                }
+            }
+        }
+    }
+
     unitTarget->GetThreatMgr().EvaluateSuppressed();
 
     if (unitTarget->IsPlayer() && !unitTarget->GetMap()->IsDungeon())
@@ -5136,10 +5205,6 @@ void Spell::EffectSanctuary(SpellEffIndex /*effIndex*/)
             pair.second->ScaleThreat(0.0f);
     }
 
-    UnitList targets;
-    Acore::AnyUnfriendlyUnitInObjectRangeCheck u_check(unitTarget, unitTarget, unitTarget->GetVisibilityRange()); // no VISIBILITY_COMPENSATION, distance is enough
-    Acore::UnitListSearcher<Acore::AnyUnfriendlyUnitInObjectRangeCheck> searcher(unitTarget, targets, u_check);
-    Cell::VisitObjects(unitTarget, searcher, unitTarget->GetVisibilityRange());
     for (UnitList::iterator iter = targets.begin(); iter != targets.end(); ++iter)
     {
         if (!(*iter)->HasUnitState(UNIT_STATE_CASTING))

@@ -907,6 +907,8 @@ uint32 Player::EnvironmentalDamage(EnviromentalDamage type, uint32 damage)
             break;
     }
 
+    sScriptMgr->OnPlayerModifyEnvironmentalDamage(this, type, damage, absorb);
+
     Unit::DealDamageMods(this, damage, &absorb);
 
     WorldPackets::CombatLog::EnvironmentalDamageLog packet;
@@ -2194,7 +2196,7 @@ void Player::RegenerateHealth()
         }
         else if (HasRegenDuringCombatAura())
         {
-            ApplyPct(addvalue, GetTotalAuraModifier(SPELL_AURA_MOD_REGEN_DURING_COMBAT));
+            ApplyPct(addvalue, std::clamp(GetTotalAuraModifier(SPELL_AURA_MOD_REGEN_DURING_COMBAT), 0, 100));
         }
     }
 
@@ -6850,6 +6852,9 @@ bool Player::RewardHonor(Unit* uVictim, uint32 groupsize, int32 honor, bool awar
             Player* victim = uVictim->ToPlayer();
 
             if (GetTeamId() == victim->GetTeamId() && !sWorld->IsFFAPvPRealm())
+                return false;
+
+            if (IsInSameRaidWith(victim))
                 return false;
 
             uint8 k_level = GetLevel();
@@ -11656,6 +11661,8 @@ void Player::InitDataForForm(bool reapplyMods)
     else
         SetRegularAttackTime();
 
+    Powers const previousPower = getPowerType();
+    uint32 const savedEnergy = GetPower(POWER_ENERGY);
     switch (form)
     {
         case FORM_GHOUL:
@@ -11693,6 +11700,14 @@ void Player::InitDataForForm(bool reapplyMods)
                 }
                 break;
             }
+    }
+
+    if (getPowerType() != previousPower)
+    {
+        UpdateMaxPower(getPowerType());
+        // Preserve current Energy above base 100 after max-Energy bonuses are restored.
+        if (getPowerType() == POWER_ENERGY && savedEnergy > GetPower(POWER_ENERGY))
+            SetPower(POWER_ENERGY, std::min(savedEnergy, GetMaxPower(POWER_ENERGY)));
     }
 
     // update auras at form change, ignore this at mods reapply (.reset stats/etc) when form not change.
@@ -14516,6 +14531,7 @@ void Player::SetTemporarySpellReplacement(uint32 original, uint32 replacement, b
         m_temporarySpellReplacements.erase(original);
         m_temporarySpellReplacementKeepsCast.erase(original);
         m_temporarySpellReplacementServerOnly.erase(original);
+        m_temporarySpellReplacementCastAs.erase(original);
         replacement = original;
     }
     else
@@ -14523,6 +14539,7 @@ void Player::SetTemporarySpellReplacement(uint32 original, uint32 replacement, b
         if (!HasActiveSpell(original) || !HasActiveSpell(replacement))
             return;
         m_temporarySpellReplacementServerOnly.erase(original);
+        m_temporarySpellReplacementCastAs.erase(original);
         m_temporarySpellReplacements[original] = replacement;
         m_temporarySpellReplacementOrigins[replacement] = original;
         if (redirect)
@@ -14601,6 +14618,7 @@ void Player::SetTemporarySpellReplacements(std::vector<TemporarySpellReplacement
         {
             m_temporarySpellReplacements.erase(c.Original);
             m_temporarySpellReplacementKeepsCast.erase(c.Original);
+            m_temporarySpellReplacementCastAs.erase(c.Original);
             m_temporarySpellReplacementServerOnly.erase(c.Original);
             continue;
         }
@@ -14621,6 +14639,11 @@ void Player::SetTemporarySpellReplacements(std::vector<TemporarySpellReplacement
             m_temporarySpellReplacementKeepsCast.erase(c.Original);
         else
             m_temporarySpellReplacementKeepsCast[c.Original] = 1;
+
+        if (c.CastAs)
+            m_temporarySpellReplacementCastAs[c.Original] = c.CastAs;
+        else
+            m_temporarySpellReplacementCastAs.erase(c.Original);
     }
 
     if (!IsInWorld())
@@ -14735,9 +14758,16 @@ uint32 Player::GetTemporarySpellReplacement(uint32 original) const
 
 uint32 Player::GetCastReplacement(uint32 original) const
 {
+    uint32 const replacement = GetTemporarySpellReplacement(original);
+    if (replacement != original)
+    {
+        auto const castAs = m_temporarySpellReplacementCastAs.find(original);
+        if (castAs != m_temporarySpellReplacementCastAs.end() && HasActiveSpell(castAs->second))
+            return castAs->second;
+    }
     if (m_temporarySpellReplacementKeepsCast.count(original))
         return original;
-    return GetTemporarySpellReplacement(original);
+    return replacement;
 }
 
 bool Player::IsTemporarySpellReplacementStandIn(uint32 spellId) const

@@ -54,7 +54,9 @@ enum CreatureIds
     NPC_JARIEN                          = 16101,
     NPC_SOTHOS                          = 16102,
     NPC_SPIRIT_OF_JARIEN                = 16103,
-    NPC_SPIRIT_OF_SOTHOS                = 16104
+    NPC_SPIRIT_OF_SOTHOS                = 16104,
+    NPC_THUZADIN_ACOLYTE                = 10399,
+    NPC_ASHARI_CRYSTAL                  = 10415
 };
 
 enum GameobjectIds
@@ -106,6 +108,7 @@ enum MiscIds
     EVENT_GATE2_TRAP                    = 9,
     EVENT_GATE2_DELAY                   = 10,
     EVENT_GATE2_CRITTER_DELAY           = 11,
+    EVENT_COMPLETE_WAITING_ZIGGURATS    = 12,
 
     SPELL_BARON_ULTIMATUM               = 27861
 };

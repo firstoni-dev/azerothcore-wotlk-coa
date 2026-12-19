@@ -355,12 +355,16 @@ void ApplyContracts(SpellInfo* info)
     }
     if (Family(info, 0, 16) && id >= 562210 && id <= 562213)
     {
-        info->Effects[0].Effect = 0;
+        dummy(0);
         periodic(1, 1000);
-        info->Effects[1].TargetA = SpellImplicitTargetInfo(TARGET_UNIT_CASTER);
-        info->Effects[1].TargetB = SpellImplicitTargetInfo();
+        info->Effects[1].Effect = SPELL_EFFECT_ASCENSION_APPLY_AURA_TO_SUMMONS;
+        for (SpellEffIndex index : {EFFECT_0, EFFECT_1})
+        {
+            info->Effects[index].TargetA = SpellImplicitTargetInfo(TARGET_UNIT_CASTER);
+            info->Effects[index].TargetB = SpellImplicitTargetInfo();
+        }
     }
-    if (id == 533240 || id == 500267)
+    if (id == 500267)
     {
         info->Effects[0].TargetA = SpellImplicitTargetInfo(TARGET_UNIT_TARGET_ENEMY);
         info->Effects[0].TargetB = SpellImplicitTargetInfo();
@@ -418,6 +422,8 @@ void ApplyContracts(SpellInfo* info)
         info->Effects[2].TargetA = SpellImplicitTargetInfo(TARGET_UNIT_MASTER);
         info->Effects[2].TargetB = SpellImplicitTargetInfo();
     }
+    if (id == 707010)
+        info->AttributesEx2 |= SPELL_ATTR2_CANT_CRIT;
     if (id == 707575)
         for (auto& effect : info->Effects)
             effect.BonusMultiplier = 0.0f;

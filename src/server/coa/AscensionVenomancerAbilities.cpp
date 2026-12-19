@@ -1,9 +1,11 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
+#include "AscensionSmartHeal.h"
 #include "AscensionVenomancer.h"
 #include "AscensionVenomancerData.h"
 #include "Containers.h"
 #include "DynamicObject.h"
 #include "Map.h"
+#include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "Random.h"
@@ -56,7 +58,8 @@ class venomancer_spells : public AllSpellScript
 public:
     venomancer_spells() : AllSpellScript("venomancer_spells",
         {ALLSPELLHOOK_ON_SPELL_CHECK_CAST,ALLSPELLHOOK_ON_BEFORE_EFFECTS,ALLSPELLHOOK_ON_CAST,
-         ALLSPELLHOOK_ON_CALCULATED_TARGET,ALLSPELLHOOK_ON_CRIT_CHANCE,ALLSPELLHOOK_ON_HIT_RESULT}) { }
+         ALLSPELLHOOK_ON_CALCULATED_TARGET,ALLSPELLHOOK_ON_CRIT_CHANCE,ALLSPELLHOOK_ON_HIT_RESULT,
+         ALLSPELLHOOK_ON_SUCCESSFUL_INTERRUPT}) { }
     void OnSpellCheckCast(Spell* spell, bool, SpellCastResult& result) override
     {
         Player* player = Owner(spell->GetCaster());
@@ -170,8 +173,8 @@ public:
         Player* player = Owner(caster);
         if (!player || caster != player)
             return;
-        if (Venom(info) && Chance(player,500230))
-            player->EnergizeBySpell(player,525041,5,POWER_ENERGY);
+        if (Venom(info) && player->CanReceivePowerFromSpell(POWER_ENERGY) && Chance(player,500230))
+            player->EnergizeBySpell(player,525041,Amount(525041),POWER_ENERGY);
         if (spell->IsTriggered())
             return;
         Finish(player,spell);
@@ -243,7 +246,8 @@ public:
         if (id == 706021)
         {
             Mana(player,CalculatePct(player->GetMaxPower(POWER_MANA),Amount(706022)));
-            for (Unit* ally : Allies(player,player,40))
+            for (Unit* ally : AscensionSmartHeal::CollectRaidAllies(player, player, 40, 0, false, nullptr,
+                AscensionSmartHeal::TieBreak::Deterministic, false))
                 ally->RemoveAurasDueToSpell(806454,player->GetGUID());
         }
         if (id == 800841 || id == 803183 || id == 804980 || id == 800912)
@@ -279,7 +283,27 @@ public:
         if (info->Id == 805097 && spell->GetScriptValue(805097))
             ApplyVenoms(player,target);
     }
+    void OnSpellSuccessfulInterrupt(Spell* spell, Unit*) override
+    {
+        if (!spell || spell->GetScriptValue(707393))
+            return;
+        Player* player = Owner(spell->GetCaster());
+        if (player && player == spell->GetCaster() && player->HasAura(706027))
+        {
+            spell->SetScriptValue(707393, 1);
+            Cast(player,player,707393);
+        }
+    }
 };
+void InterruptPulledCast(Unit* target)
+{
+    Creature* creature = target->ToCreature();
+    if (!creature || creature->GetMotionMaster()->GetCurrentMovementGeneratorType() != EFFECT_MOTION_TYPE)
+        return;
+    Spell const* spell = creature->GetCurrentSpell(CURRENT_GENERIC_SPELL);
+    if (spell && (spell->GetSpellInfo()->InterruptFlags & SPELL_INTERRUPT_FLAG_MOVEMENT))
+        creature->InterruptSpell(CURRENT_GENERIC_SPELL,false);
+}
 class spell_ascension_venomancer_ability : public SpellScript
 {
     PrepareSpellScript(spell_ascension_venomancer_ability);
@@ -310,6 +334,7 @@ class spell_ascension_venomancer_ability : public SpellScript
             if (ripped)
             {
                 Cast(player,target,803208);
+                InterruptPulledCast(target);
                 stinger->Remove();
                 target->RemoveAurasDueToSpell(680854,player->GetGUID());
             }
@@ -458,10 +483,47 @@ class spell_ascension_venomancer_target_cap : public SpellScript
             EFFECT_0,TARGET_UNIT_DEST_AREA_ENEMY);
     }
 };
+class spell_ascension_venomancer_mending_mist_targets : public SpellScript
+{
+    PrepareSpellScript(spell_ascension_venomancer_mending_mist_targets);
+    void Prioritize(std::list<WorldObject*>& targets)
+    {
+        Unit* caster = GetCaster();
+        if (!GetSpellValue()->MaxAffectedTargets)
+            return;
+        int32 const adjusted = int32(GetSpellValue()->MaxAffectedTargets) +
+            caster->GetTotalAuraModifierByAffectMask(SPELL_AURA_MOD_MAX_AFFECTED_TARGETS, GetSpellInfo());
+        uint32 cap = adjusted > 0 ? uint32(adjusted) : 0u;
+        if (Player* modOwner = caster->GetSpellModOwner())
+            modOwner->ApplySpellMod(GetSpellInfo()->Id, SPELLMOD_MAX_TARGETS, cap);
+        ObjectGuid const casterGuid = caster->GetGUID();
+        std::list<WorldObject*> misted;
+        targets.remove_if([&](WorldObject* object)
+        {
+            Unit* unit = object->ToUnit();
+            if (!unit || !unit->GetAuraOfRankedSpell(800899,casterGuid))
+                return false;
+            misted.push_back(object);
+            return true;
+        });
+        AscensionSmartHeal::SelectTargets(targets, cap);
+        if (targets.size() < cap)
+        {
+            AscensionSmartHeal::SelectTargets(misted, cap - uint32(targets.size()));
+            targets.splice(targets.end(), misted);
+        }
+    }
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(
+            spell_ascension_venomancer_mending_mist_targets::Prioritize,EFFECT_0,TARGET_UNIT_SRC_AREA_ALLY);
+    }
+};
 }
 void AddSC_AscensionVenomancerAbilities()
 {
     new venomancer_spells();
     RegisterSpellScript(spell_ascension_venomancer_ability);
     RegisterSpellScript(spell_ascension_venomancer_target_cap);
+    RegisterSpellScript(spell_ascension_venomancer_mending_mist_targets);
 }

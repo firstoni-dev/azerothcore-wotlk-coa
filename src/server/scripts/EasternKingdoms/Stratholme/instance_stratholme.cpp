@@ -16,6 +16,9 @@
  */
 
 #include "InstanceMapScript.h"
+#include <algorithm>
+#include <array>
+#include <tuple>
 #include "Group.h"
 #include "InstanceScript.h"
 #include "LFGMgr.h"
@@ -54,6 +57,17 @@ static const Position aGateTrap[] =
 Position const MindlessUndeadPos = { 3941.75f, -3393.06f, 119.70f, 0.0f };
 Position const BarthilasPos = { 4068.74f, -3535.97f, 122.825f, 2.478367567062377929f };
 Position const SlaughterPos = { 4032.20f, -3378.06f, 119.75f, 4.67f };
+
+enum AshariCrystalSpawns
+{
+    SPAWN_ASHARI_CRYSTAL_BARONESS       = 53955,
+    SPAWN_ASHARI_CRYSTAL_NERUBENKAN     = 53968,
+    SPAWN_ASHARI_CRYSTAL_MALEKI         = 53963
+};
+
+std::array<ObjectGuid::LowType, 5> const BaronessAcolyteSpawns = { 53268, 53269, 53270, 53271, 53272 };
+std::array<ObjectGuid::LowType, 5> const NerubenkanAcolyteSpawns = { 53262, 53263, 53264, 53265, 53266 };
+std::array<ObjectGuid::LowType, 5> const MalekiAcolyteSpawns = { 53257, 53258, 53259, 53260, 53261 };
 
 // uint32 m_uiGateTrapTimers[2][3] = { {0,0,0}, {0,0,0} };
 
@@ -134,6 +148,22 @@ public:
                 case NPC_BARTHILAS:
                     _barthilasGUID = creature->GetGUID();
                     break;
+                case NPC_ASHARI_CRYSTAL:
+                    switch (creature->GetSpawnId())
+                    {
+                        case SPAWN_ASHARI_CRYSTAL_BARONESS:
+                            _ashariCrystalGUID1 = creature->GetGUID();
+                            break;
+                        case SPAWN_ASHARI_CRYSTAL_NERUBENKAN:
+                            _ashariCrystalGUID2 = creature->GetGUID();
+                            break;
+                        case SPAWN_ASHARI_CRYSTAL_MALEKI:
+                            _ashariCrystalGUID3 = creature->GetGUID();
+                            break;
+                        default:
+                            break;
+                    }
+                    break;
                 default:
                     break;
             }
@@ -184,6 +214,10 @@ public:
                         ProcessSlaughterEvent();
                         SaveToDB();
                     }
+                    break;
+                case NPC_THUZADIN_ACOLYTE:
+                    if (Creature* acolyte = unit->ToCreature())
+                        CompleteZigguratOfAcolyte(acolyte->GetSpawnId());
                     break;
                 case NPC_BARON_RIVENDARE:
                     events.CancelEvent(EVENT_BARON_TIME);
@@ -285,6 +319,94 @@ public:
             }
         }
 
+        // The crystal shatters when an acolyte dies after the ziggurat's boss. If every acolyte died
+        // before the boss, no such death is left to come, so the boss's death finishes the ziggurat.
+        bool AnyAcolyteAlive(std::array<ObjectGuid::LowType, 5> const& spawnIds)
+        {
+            for (ObjectGuid::LowType spawnId : spawnIds)
+            {
+                auto const bounds = instance->GetCreatureBySpawnIdStore().equal_range(spawnId);
+                for (auto itr = bounds.first; itr != bounds.second; ++itr)
+                    if (itr->second->IsAlive())
+                        return true;
+            }
+
+            return false;
+        }
+
+        bool CompleteZigguratWithoutAcolytes(uint32& zigguratState, ObjectGuid crystalGUID, std::array<ObjectGuid::LowType, 5> const& acolyteSpawns)
+        {
+            if (zigguratState != 1)
+                return false;
+
+            Creature* crystal = instance->GetCreature(crystalGUID);
+            if (!crystal || !crystal->IsAlive())
+                return false;
+
+            if (AnyAcolyteAlive(acolyteSpawns))
+                return false;
+
+            zigguratState = 2;
+            crystal->KillSelf();
+            return true;
+        }
+
+        void CompleteZigguratOfAcolyte(ObjectGuid::LowType spawnId)
+        {
+            auto const isIn = [spawnId](std::array<ObjectGuid::LowType, 5> const& spawns)
+            {
+                return std::find(spawns.begin(), spawns.end(), spawnId) != spawns.end();
+            };
+
+            bool completed = false;
+            if (isIn(BaronessAcolyteSpawns))
+                completed = CompleteZigguratWithoutAcolytes(_zigguratState1, _ashariCrystalGUID1, BaronessAcolyteSpawns);
+            else if (isIn(NerubenkanAcolyteSpawns))
+                completed = CompleteZigguratWithoutAcolytes(_zigguratState2, _ashariCrystalGUID2, NerubenkanAcolyteSpawns);
+            else if (isIn(MalekiAcolyteSpawns))
+                completed = CompleteZigguratWithoutAcolytes(_zigguratState3, _ashariCrystalGUID3, MalekiAcolyteSpawns);
+
+            if (!completed)
+                return;
+
+            CheckZiggurats();
+            SaveToDB();
+        }
+
+        bool CompleteWaitingZiggurats()
+        {
+            bool waiting = false;
+            bool completed = false;
+            std::array<std::tuple<uint32*, ObjectGuid, std::array<ObjectGuid::LowType, 5> const*>, 3> const ziggurats =
+            { {
+                { &_zigguratState1, _ashariCrystalGUID1, &BaronessAcolyteSpawns },
+                { &_zigguratState2, _ashariCrystalGUID2, &NerubenkanAcolyteSpawns },
+                { &_zigguratState3, _ashariCrystalGUID3, &MalekiAcolyteSpawns }
+            } };
+
+            for (auto const& [state, crystalGUID, spawns] : ziggurats)
+            {
+                if (*state != 1)
+                    continue;
+
+                if (!instance->GetCreature(crystalGUID))
+                {
+                    waiting = true;
+                    continue;
+                }
+
+                completed |= CompleteZigguratWithoutAcolytes(*state, crystalGUID, *spawns);
+            }
+
+            if (completed)
+            {
+                CheckZiggurats();
+                SaveToDB();
+            }
+
+            return waiting;
+        }
+
         void CheckZiggurats()
         {
             if (_zigguratState1 == 2 && _zigguratState2 == 2 && _zigguratState3 == 2)
@@ -339,8 +461,12 @@ public:
                         ++_zigguratState1;
 
                     if (_zigguratState1 == 1)
+                    {
                         if (GameObject* ziggurat = instance->GetGameObject(_zigguratDoorsGUID1))
                             ziggurat->SetGoState(GO_STATE_ACTIVE);
+
+                        CompleteZigguratWithoutAcolytes(_zigguratState1, _ashariCrystalGUID1, BaronessAcolyteSpawns);
+                    }
 
                     CheckZiggurats();
                     break;
@@ -351,8 +477,12 @@ public:
                         ++_zigguratState2;
 
                     if (_zigguratState2 == 1)
+                    {
                         if (GameObject* ziggurat = instance->GetGameObject(_zigguratDoorsGUID2))
                             ziggurat->SetGoState(GO_STATE_ACTIVE);
+
+                        CompleteZigguratWithoutAcolytes(_zigguratState2, _ashariCrystalGUID2, NerubenkanAcolyteSpawns);
+                    }
 
                     CheckZiggurats();
                     break;
@@ -363,8 +493,12 @@ public:
                         ++_zigguratState3;
 
                     if (_zigguratState3 == 1)
+                    {
                         if (GameObject* ziggurat = instance->GetGameObject(_zigguratDoorsGUID3))
                             ziggurat->SetGoState(GO_STATE_ACTIVE);
+
+                        CompleteZigguratWithoutAcolytes(_zigguratState3, _ashariCrystalGUID3, MalekiAcolyteSpawns);
+                    }
 
                     CheckZiggurats();
                     break;
@@ -416,6 +550,9 @@ public:
             {
                 events.ScheduleEvent(EVENT_BARON_TIME, 60s);
             }
+
+            if (_zigguratState1 == 1 || _zigguratState2 == 1 || _zigguratState3 == 1)
+                events.ScheduleEvent(EVENT_COMPLETE_WAITING_ZIGGURATS, 5s);
 
             if (_slaughterProgress > 0 && _slaughterProgress < 4)
             {
@@ -580,6 +717,10 @@ public:
                     }
                     break;
                 }
+                case EVENT_COMPLETE_WAITING_ZIGGURATS:
+                    if (CompleteWaitingZiggurats())
+                        events.ScheduleEvent(EVENT_COMPLETE_WAITING_ZIGGURATS, 5s);
+                    break;
                 case EVENT_SPAWN_MINDLESS:
                 {
                     instance->SummonCreature(NPC_MINDLESS_UNDEAD, MindlessUndeadPos);
@@ -642,6 +783,9 @@ public:
         ObjectGuid _gauntletGateGUID;
         ObjectGuid _baronRivendareGUID;
         ObjectGuid _barthilasGUID;
+        ObjectGuid _ashariCrystalGUID1;
+        ObjectGuid _ashariCrystalGUID2;
+        ObjectGuid _ashariCrystalGUID3;
 
         bool _gateTrapsCooldown[2];
         bool _gatesDecided;

@@ -1,6 +1,7 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
 
 #include "AllBattlegroundScript.h"
+#include "AscensionLfgObjective.h"
 #include "Battleground.h"
 #include "ConditionMgr.h"
 #include "Config.h"
@@ -10,6 +11,7 @@
 #include "GlobalScript.h"
 #include "GossipDef.h"
 #include "Group.h"
+#include "HeroCallBoardPvpChallengesPolicy.h"
 #include "LFGMgr.h"
 #include "Map.h"
 #include "ObjectAccessor.h"
@@ -74,6 +76,12 @@ namespace
 
     constexpr uint16 SmsgAutoQuestUpdate = 0x0927;
     constexpr uint32 AutoQuestOffer = 0;
+    constexpr uint16 SmsgPatchQuest = 0x056F;
+    constexpr std::size_t ClientQuestFields = 29;
+    constexpr std::size_t ClientQuestSortField = 26;
+    constexpr std::array<uint32, 5> QuestsWithoutClientRow = { CallboardPvp::QUEST_KILLING_BLOWS,
+        CallboardPvp::QUEST_CLASSES, CallboardPvp::QUEST_WIN_STREAK, CallboardPvp::QUEST_HIGH_RISK_HUNTER,
+        CallboardPvp::QUEST_HIGH_RISK_RAMPAGE };
     constexpr uint32 HeroCallBoard = 402000;
     constexpr uint32 WarchiefCommandBoard = 402001;
     constexpr uint32 PaleReachIntroduction = 175207;
@@ -174,6 +182,18 @@ namespace
         player->SendDirectMessage(&offer);
     }
 
+    void SendClientQuestRow(Player* player, Quest const* quest)
+    {
+        std::array<int32, ClientQuestFields> row{};
+        row[0] = static_cast<int32>(quest->GetQuestId());
+        row[ClientQuestSortField] = quest->GetZoneOrSort();
+
+        WorldPacket patch(SmsgPatchQuest, sizeof(row));
+        for (int32 field : row)
+            patch << field;
+        player->SendDirectMessage(&patch);
+    }
+
     void OfferPaleReachIntroduction(Player* player, uint32 previousLevel)
     {
         if (Quest const* quest = PaleReachIntroductionFor(player); quest && quest->GetMinLevel() > previousLevel)
@@ -271,10 +291,19 @@ namespace
             if (menu.GetMenuItemCount() < GOSSIP_MAX_MENU_ITEMS)
                 menu.AddMenuItem(quest->GetQuestId(), 2);
 
-        // CallBoardLayout reads the quests' QuestSort synchronously, even on a cold client cache.
+        // CallBoardLayout reads the quests' QuestSort synchronously, even on a cold client cache. One quest without
+        // a client Quest.dbc row makes it drop the whole category.
         for (uint16 index = 0; index < menu.GetMenuItemCount(); ++index)
-            if (Quest const* quest = sObjectMgr->GetQuestTemplate(menu.GetItem(index).QuestId))
-                player->PlayerTalkClass->SendQuestQueryResponse(quest);
+        {
+            Quest const* quest = sObjectMgr->GetQuestTemplate(menu.GetItem(index).QuestId);
+            if (!quest)
+                continue;
+
+            if (std::find(QuestsWithoutClientRow.begin(), QuestsWithoutClientRow.end(), quest->GetQuestId())
+                != QuestsWithoutClientRow.end())
+                SendClientQuestRow(player, quest);
+            player->PlayerTalkClass->SendQuestQueryResponse(quest);
+        }
 
         AddGossipItemFor(player, GOSSIP_ICON_CHAT, "Return", GOSSIP_SENDER_MAIN, CategoryReturn);
         SendBoardMenu(player, board);
@@ -320,6 +349,12 @@ namespace
         FactionTemplateEntry const* own = player->GetFactionTemplateEntry();
         if (!hostile && own && lodge->IsFriendlyTo(*own))
             player->StopAttackFaction(SilvermoonRemnantFaction);
+    }
+
+    bool InFinderDungeon(ObjectGuid guid)
+    {
+        lfg::LfgState const state = sLFGMgr->GetOldState(guid);
+        return state == lfg::LFG_STATE_DUNGEON || state == lfg::LFG_STATE_FINISHED_DUNGEON;
     }
 }
 
@@ -484,8 +519,8 @@ class HeroCallBoardDungeons final : public GlobalScript
 public:
     HeroCallBoardDungeons() : GlobalScript("HeroCallBoardDungeons", { GLOBALHOOK_ON_AFTER_UPDATE_ENCOUNTER_STATE }) { }
 
-    void OnAfterUpdateEncounterState(Map* map, EncounterCreditType /*type*/, uint32 /*creditEntry*/, Unit* source,
-        Difficulty /*difficulty*/, std::list<DungeonEncounter const*> const* /*encounters*/, uint32 dungeonId,
+    void OnAfterUpdateEncounterState(Map* map, EncounterCreditType type, uint32 creditEntry, Unit* source,
+        Difficulty /*difficulty*/, std::list<DungeonEncounter const*> const* encounters, uint32 dungeonId,
         bool updated) override
     {
         if (!enabled.load() || !dungeonId || !map || !map->IsNonRaidDungeon()
@@ -496,10 +531,11 @@ public:
             return;
 
         auto const* dungeon = sLFGMgr->GetLFGDungeon(dungeonId);
-        if (!dungeon || dungeon->map != map->GetId() || dungeon->difficulty != map->GetDifficulty())
+        if (!dungeon || dungeon->map != map->GetId())
             return;
 
-        CreditDungeonLeader(map, source);
+        if (dungeon->difficulty == map->GetDifficulty())
+            CreditDungeonLeader(map, source);
 
         uint32 credit = 0;
         switch (map->GetDifficulty())
@@ -516,12 +552,18 @@ public:
             if (!player || !player->IsInWorld() || !player->IsAtGroupRewardDistance(source))
                 continue;
 
-            // The dailies require a dungeon finder group assigned to this dungeon; the durable state keeps the
-            // assignment while the group looks for a replacement.
+            // The dailies require a dungeon finder group whose assigned dungeon, on this map and difficulty, this
+            // encounter finishes; the durable state keeps the assignment while the group looks for a replacement,
+            // and reads finished once the CoA finder hook has already completed the assigned dungeon.
             Group const* group = player->GetGroup();
-            if (group && group->isLFGGroup() && sLFGMgr->GetDungeon(group->GetGUID()) == dungeonId
-                && sLFGMgr->GetOldState(group->GetGUID()) == lfg::LFG_STATE_DUNGEON
-                && sLFGMgr->GetOldState(player->GetGUID()) == lfg::LFG_STATE_DUNGEON)
+            if (!group || !group->isLFGGroup() || !InFinderDungeon(group->GetGUID())
+                || !InFinderDungeon(player->GetGUID()))
+                continue;
+
+            uint32 const queued = sLFGMgr->GetDungeon(group->GetGUID());
+            auto const* assigned = sLFGMgr->GetLFGDungeon(queued);
+            if (assigned && assigned->map == map->GetId() && assigned->difficulty == map->GetDifficulty()
+                && FinishesAscensionLfgDungeon(encounters, queued, dungeonId, type, creditEntry))
                 player->KilledMonsterCredit(credit);
         }
     }
@@ -584,8 +626,16 @@ public:
     }
 };
 
+bool IsHeroCallBoardEnabled()
+{
+    return enabled.load();
+}
+
+void AddHeroCallBoardPvpChallengeScripts();
+
 void AddHeroCallBoardScripts()
 {
+    AddHeroCallBoardPvpChallengeScripts();
     new go_hero_call_board();
     new HeroCallBoardPlayers();
     new HeroCallBoardBattlegrounds();

@@ -24,6 +24,36 @@
       "level": 60,
       "melee_hit_rating": 10000,
       "expertise_rating": 10000
+    },
+    {
+      "id": "mate1",
+      "race": 1,
+      "class": 1,
+      "level": 60
+    },
+    {
+      "id": "mate2",
+      "race": 1,
+      "class": 1,
+      "level": 60
+    },
+    {
+      "id": "mate3",
+      "race": 1,
+      "class": 1,
+      "level": 60
+    },
+    {
+      "id": "mate4",
+      "race": 1,
+      "class": 1,
+      "level": 60
+    },
+    {
+      "id": "mate5",
+      "race": 1,
+      "class": 1,
+      "level": 60
     }
   ],
   "steps": [
@@ -62,6 +92,16 @@
       "distance": 2
     },
     {
+      "action": "assert",
+      "label": "The shrine of the shore is 1.5 times its model's size",
+      "actor": "raider",
+      "metric": "nearby_gameobject_scale",
+      "entry": 978080,
+      "min": 1.49,
+      "max": 1.51,
+      "within_ms": 3000
+    },
+    {
       "action": "use_gameobject",
       "actor": "raider",
       "entry": 978080
@@ -92,6 +132,69 @@
       "ms": 500
     },
     {
+      "action": "group",
+      "actor": "raider",
+      "target": "mate1",
+      "label": "Back on Normal, the raider leads a raid group, as his map takes only raids",
+      "loot_method": 0
+    },
+    {
+      "action": "group",
+      "actor": "raider",
+      "target": "mate2"
+    },
+    {
+      "action": "group",
+      "actor": "raider",
+      "target": "mate3"
+    },
+    {
+      "action": "group",
+      "actor": "raider",
+      "target": "mate4"
+    },
+    {
+      "action": "group",
+      "actor": "raider",
+      "target": "mate5"
+    },
+    {
+      "action": "wait",
+      "ms": 500
+    },
+    {
+      "action": "console",
+      "label": "SETUP: the realm is at the Zul'Gurub release stage",
+      "command": "raidphase set 3",
+      "restore": "raidphase clear"
+    },
+    {
+      "action": "use_gameobject",
+      "actor": "raider",
+      "entry": 978080
+    },
+    {
+      "action": "gossip_select",
+      "actor": "raider",
+      "option": 0
+    },
+    {
+      "action": "wait",
+      "ms": 1500
+    },
+    {
+      "action": "assert",
+      "label": "DISCRIMINATING: at the Zul'Gurub stage his map stays closed",
+      "actor": "raider",
+      "metric": "map_id",
+      "equals": 1
+    },
+    {
+      "action": "console",
+      "label": "SETUP: the realm reaches the Molten Core release stage",
+      "command": "raidphase set 4"
+    },
+    {
       "action": "use_gameobject",
       "actor": "raider",
       "entry": 978080
@@ -109,6 +212,15 @@
       "metric": "map_id",
       "equals": 884,
       "within_ms": 8000
+    },
+    {
+      "action": "assert",
+      "label": "Entering alone does not lock the raid",
+      "actor": "raider",
+      "metric": "permanent_instance_bind",
+      "id": 884,
+      "equals": 0,
+      "within_ms": 3000
     },
     {
       "action": "summon",
@@ -271,6 +383,13 @@
       "within_ms": 15000
     },
     {
+      "action": "snapshot",
+      "actor": "raider",
+      "metric": "item_count",
+      "item": 975001,
+      "save_as": "tokens_before_boss"
+    },
+    {
       "action": "attack_nearby",
       "actor": "raider",
       "entry": 978080,
@@ -302,6 +421,15 @@
     },
     {
       "action": "assert",
+      "label": "Permanent Normal bind after the kill",
+      "actor": "raider",
+      "metric": "permanent_instance_bind",
+      "id": 884,
+      "equals": 1,
+      "within_ms": 3000
+    },
+    {
+      "action": "assert",
       "label": "250 Runes of Ascension",
       "actor": "raider",
       "metric": "item_count",
@@ -316,7 +444,8 @@
       "metric": "item_count",
       "item": 975001,
       "min": 100,
-      "max": 152
+      "max": 152,
+      "relative_to": "tokens_before_boss"
     },
     {
       "action": "assert",
@@ -333,6 +462,52 @@
       "metric": "nearby_gameobject_count",
       "entry": 978081,
       "max": 0
+    },
+    {
+      "action": "summon_gameobject",
+      "actor": "raider",
+      "entry": 978082,
+      "distance": 2
+    },
+    {
+      "action": "use_gameobject",
+      "actor": "raider",
+      "entry": 978082
+    },
+    {
+      "action": "assert",
+      "label": "The exit shrine returns the player to Feralas",
+      "actor": "raider",
+      "metric": "map_id",
+      "equals": 1,
+      "within_ms": 8000
+    },
+    {
+      "action": "assert",
+      "label": "The player lands on the sea floor, not on the rocks above",
+      "actor": "raider",
+      "metric": "position_z",
+      "min": -154,
+      "max": -151.5,
+      "within_ms": 3000
+    },
+    {
+      "action": "assert",
+      "label": "The player lands east of the shrine (x)",
+      "actor": "raider",
+      "metric": "position_x",
+      "min": -4743.5,
+      "max": -4741.5,
+      "within_ms": 3000
+    },
+    {
+      "action": "assert",
+      "label": "The player lands east of the shrine (y)",
+      "actor": "raider",
+      "metric": "position_y",
+      "min": 2698.7,
+      "max": 2700.7,
+      "within_ms": 3000
     }
   ]
 }

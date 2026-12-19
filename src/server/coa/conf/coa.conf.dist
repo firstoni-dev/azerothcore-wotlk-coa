@@ -915,10 +915,11 @@ Bloodforged.HighRiskEliteRespawnMinutes = "45 60"
 #                     the elite rules: Bloodforged.EliteEpicPercent, Bloodforged.EliteHeroicUpgradePercent,
 #                     the elite Ephemeral Key chance and elite Marks of War. Every other elite drops like a
 #                     normal mob. The default lists Ascension's High-Risk elites (Scarlet Master Smith and
-#                     Skinner, Cult of the Damned, Azshara, Silithus and elemental elites, 918530-919450).
-#        Default:     "918530 918547 918550 918555 918562 918563 918578 918588 918589 918590 918591 918647 918648 918690 919448 919450"
+#                     Skinner, Cult of the Damned, Azshara, Silithus and elemental elites, and the
+#                     other refinery guards).
+#        Default:     "110941 911881 911882 918530 918547 918550 918555 918562 918563 918578 918588 918589 918590 918591 918647 918648 918690 919448 919450 997440"
 
-Bloodforged.HighRiskEliteEntries = "918530 918547 918550 918555 918562 918563 918578 918588 918589 918590 918591 918647 918648 918690 919448 919450"
+Bloodforged.HighRiskEliteEntries = "110941 911881 911882 918530 918547 918550 918555 918562 918563 918578 918588 918589 918590 918591 918647 918648 918690 919448 919450 997440"
 
 #    Bloodforged.EndgameRareMinRequiredLevel
 #        Description: In the level 60 zones listed under Bloodforged.Level60EndgameZonesOnly, rare and
@@ -1120,8 +1121,8 @@ Ascension.PrestigiousCache.TbcStages = 0
 #                     releases the stages before it:
 #                     0 - normal dungeons only
 #                     1 - Heroic Dungeons
-#                     2 - Mythic Dungeons
-#                     3 - Zul'Gurub and the world boss Setis (map 880)
+#                     2 - Mythic Dungeons and the world bosses Setis (map 880) and Azuregos (map 881)
+#                     3 - Zul'Gurub
 #                     4 - Molten Core and the world boss Korrim Snowgrave (map 889)
 #                     5 - Onyxia's Lair
 #                     6 - Blackwing Lair
@@ -1579,3 +1580,52 @@ CoA.Ping.DurationMs = 5000
 CoA.Ping.ActionDurationMs = 4000
 # MaxPointDistance: yards from the sender within which a point ping is accepted.
 CoA.Ping.MaxPointDistance = 300
+
+# Winter Veil world boss The Abominable Greench in Winterspring.
+# Enable: 1 keeps the Greench in Winterspring while Winter Veil (game event 2) is active. When Winter Veil ends he flies
+# away once no fight with him is running. GMs can always start him with .greench start.
+CoA.WinterVeilGreench.Enable = 1
+# BaseHealth: the Greench's health for up to MinPlayers players.
+CoA.WinterVeilGreench.BaseHealth = 18001088
+# HealthPerExtraPlayer: extra health for each player above MinPlayers.
+CoA.WinterVeilGreench.HealthPerExtraPlayer = 1080065
+# MinPlayers: the fight is tuned for at least this many players and never scales below it.
+CoA.WinterVeilGreench.MinPlayers = 10
+# WarningMinutes: minutes before he lands again after a defeat that the server-wide announcement goes out.
+CoA.WinterVeilGreench.WarningMinutes = 20
+# RespawnMinutes: minutes after the Greench is defeated or removed with .greench despawn before he lands again. The time
+# of the defeat is kept across restarts.
+CoA.WinterVeilGreench.RespawnMinutes = 60
+# Arena: where the Greench lands, as "map x y z orientation" (Lake Kel'Theril, Winterspring).
+CoA.WinterVeilGreench.Arena = "1 6514.18 -3990.95 658.42 1.38"
+# GreatfatherWinter: where Greatfather Winter stands on the arena map, as "x y z orientation".
+CoA.WinterVeilGreench.GreatfatherWinter = "6523.51 -3943.39 658.56 4.47"
+# GiftPeriodDays: days between gift resets; each character can earn the gift once per period.
+CoA.WinterVeilGreench.GiftPeriodDays = 2
+# GiftPeriodStart: the first day of the first gift period, as "year month day" (server time, from midnight).
+CoA.WinterVeilGreench.GiftPeriodStart = "2026 12 15"
+# TreeDistance: yards from the arena centre to the four Winter Veil trees. The sleigh circles 8 yards outside them and
+# patrols 25 yards outside them before the pull.
+CoA.WinterVeilGreench.TreeDistance = 50
+# ArenaRadius: yards from the arena centre that count as the arena, at least 10 yards outside the trees. The Greench
+# resets when he is dragged within 5 yards of its edge, and players up to 45 yards past it still count as fighting.
+CoA.WinterVeilGreench.ArenaRadius = 85
+# ClearRadius: yards around the arena in which spawned creatures without an NPC flag (no vendors, quest givers or
+# flight masters) are despawned while the Greench is there; never less than ArenaRadius. 0 leaves them alone.
+CoA.WinterVeilGreench.ClearRadius = 100
+# ClearRespawnMinutes: minutes after the Greench is gone (defeated, died or left) before those creatures respawn.
+CoA.WinterVeilGreench.ClearRespawnMinutes = 5
+
+# CoA Spec Loot: caches and spoils pick gear for the active specialization from coa_spec_loot_profile
+# (stat weights, role, armor class, weapon styles). All reloadable; .specloot reload rereads the table.
+# Enable: 0 falls back to the specialization's primary stats.
+CoA.SpecLoot.Enable = 1
+# SpellPowerChance: percent of picks that follow the specialization's school (Spell Power items for Spell Power
+# users, items without Spell Power for Attack Power users).
+CoA.SpecLoot.SpellPowerChance = 90
+# TankStatChance: percent of picks for tanks that carry Defense, Dodge, Parry or Block.
+CoA.SpecLoot.TankStatChance = 75
+# HealerStatChance: percent of picks for healers that carry Spirit or MP5.
+CoA.SpecLoot.HealerStatChance = 75
+# FitnessBand: items within this share of the best stat fit for their slot stay in the pick (1.0 only the best fit).
+CoA.SpecLoot.FitnessBand = 0.6

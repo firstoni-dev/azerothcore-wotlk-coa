@@ -1,10 +1,12 @@
 #ifndef MOD_COA_RAID_DIFFICULTY_WORLD_BOSS_INSTANCE_H
 #define MOD_COA_RAID_DIFFICULTY_WORLD_BOSS_INSTANCE_H
 
+#include "AscensionRaidReleasePolicy.h"
 #include "Chat.h"
 #include "Creature.h"
 #include "GameObject.h"
 #include "GameObjectScript.h"
+#include "Group.h"
 #include "InstanceSaveMgr.h"
 #include "Item.h"
 #include "LootMgr.h"
@@ -46,9 +48,13 @@ namespace coa_world_boss_instance
         uint32 shrineText;
         uint32 worldMap;
         Position shrine;
+        float shrineArrival = SHRINE_ARRIVAL;
+        float arrivalTurn = 0.0f;
+        float arrivalLift = 20.0f;
     };
 
-    inline void GiveOrMail(Player* player, std::string const& sender, uint32 item, uint32 count)
+    inline void GiveOrMail(Player* player, std::string const& sender, uint32 item, uint32 count,
+        CharacterDatabaseTransaction& trans)
     {
         ItemPosCountVec dest;
         uint32 noSpace = 0;
@@ -59,7 +65,6 @@ namespace coa_world_boss_instance
         count = noSpace;
         if (!count)
             return;
-        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
         MailDraft draft(sender, "Your bags were full, so this part of your reward was sent by mail.");
         if (Item* mailed = Item::CreateItem(item, count, player))
         {
@@ -67,7 +72,38 @@ namespace coa_world_boss_instance
             draft.AddItem(mailed);
         }
         draft.SendMailTo(trans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM));
+    }
+
+    inline void RewardKill(Player* player, InstanceSave* save, std::string const& sender)
+    {
+        if (save)
+        {
+            InstancePlayerBind* bind = sInstanceSaveMgr->PlayerGetBoundInstance(player->GetGUID(),
+                save->GetMapId(), save->GetDifficulty());
+            if (bind && bind->perm)
+                return;
+        }
+
+        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
+        GiveOrMail(player, sender, ITEM_RUNE_OF_ASCENSION, RUNES, trans);
+        GiveOrMail(player, sender, ITEM_BAZAAR_TOKEN, urand(TOKENS_MIN, TOKENS_MAX), trans);
+        GiveOrMail(player, sender, ITEM_TREASURES_OF_AZEROTH, 1, trans);
+        player->SaveInventoryAndGoldToDB(trans);
+        if (save)
+        {
+            WorldPacket data(SMSG_INSTANCE_SAVE_CREATED, 4);
+            data << uint32(0);
+            player->SendDirectMessage(&data);
+            sInstanceSaveMgr->PlayerBindToInstance(player->GetGUID(), save, true, player, trans);
+        }
         CharacterDatabase.CommitTransaction(trans);
+    }
+
+    inline bool IsNormalRaid(Player* player)
+    {
+        Group const* group = player->GetGroup();
+        return player->GetRaidDifficulty() == RAID_DIFFICULTY_10MAN_NORMAL &&
+            (!group || group->GetRaidDifficulty() == RAID_DIFFICULTY_10MAN_NORMAL);
     }
 
     class go_altar : public GameObjectScript
@@ -94,10 +130,15 @@ namespace coa_world_boss_instance
             if (action != GOSSIP_ACTION_INFO_DEF + 1 || !player->IsAlive())
                 return true;
             // Only Normal is open for now: Heroic, Mythic and Ascended (raid difficulties 1-3) are refused.
-            if (player->GetRaidDifficulty() != RAID_DIFFICULTY_10MAN_NORMAL)
+            if (!IsNormalRaid(player))
             {
                 ChatHandler(player->GetSession()).SendNotification("{} only answers the Normal difficulty.",
                     _config.boss);
+                return true;
+            }
+            if (!player->IsGameMaster() && !RaidRelease::IsRaidReleased(_config.bossMap, RaidRelease::ReleasedStage()))
+            {
+                ChatHandler(player->GetSession()).SendNotification("{} is not available yet.", _config.boss);
                 return true;
             }
             player->TeleportTo(_config.bossMap, _config.entrance.GetPositionX(), _config.entrance.GetPositionY(),
@@ -118,15 +159,15 @@ namespace coa_world_boss_instance
         {
             if (!player->IsAlive())
                 return true;
-            // Twenty yards out in front of the shrine, facing it.
+            // Out in front of the shrine, facing it.
             Position const& shrine = _config.shrine;
-            float const away = shrine.GetOrientation();
-            float const x = shrine.GetPositionX() + SHRINE_ARRIVAL * std::cos(away);
-            float const y = shrine.GetPositionY() + SHRINE_ARRIVAL * std::sin(away);
+            float const away = shrine.GetOrientation() + _config.arrivalTurn;
+            float const x = shrine.GetPositionX() + _config.shrineArrival * std::cos(away);
+            float const y = shrine.GetPositionY() + _config.shrineArrival * std::sin(away);
             float z = shrine.GetPositionZ();
             if (Map* world = sMapMgr->CreateBaseMap(_config.worldMap))
             {
-                float const ground = world->GetHeight(x, y, z + 20.0f);
+                float const ground = world->GetHeight(x, y, z + _config.arrivalLift);
                 if (ground > INVALID_HEIGHT)
                     z = ground;
             }
@@ -164,20 +205,7 @@ namespace coa_world_boss_instance
             InstanceSave* save = instance ? sInstanceSaveMgr->GetInstanceSave(instance->GetInstanceId()) : nullptr;
             map->DoForAllPlayers([&sender, save](Player* player)
             {
-                if (save)
-                {
-                    InstancePlayerBind* bind = sInstanceSaveMgr->PlayerGetBoundInstance(player->GetGUID(),
-                        save->GetMapId(), save->GetDifficulty());
-                    if (bind && bind->perm)
-                        return;
-                    WorldPacket data(SMSG_INSTANCE_SAVE_CREATED, 4);
-                    data << uint32(0);
-                    player->SendDirectMessage(&data);
-                    sInstanceSaveMgr->PlayerBindToInstance(player->GetGUID(), save, true, player);
-                }
-                GiveOrMail(player, sender, ITEM_RUNE_OF_ASCENSION, RUNES);
-                GiveOrMail(player, sender, ITEM_BAZAAR_TOKEN, urand(TOKENS_MIN, TOKENS_MAX));
-                GiveOrMail(player, sender, ITEM_TREASURES_OF_AZEROTH, 1);
+                RewardKill(player, save, sender);
             });
         }
 

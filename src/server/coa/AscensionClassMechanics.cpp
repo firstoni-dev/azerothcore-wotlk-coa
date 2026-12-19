@@ -192,8 +192,6 @@ constexpr uint8 RANGER_ADVANTAGE_REFUND_CHANCE = 20;
 constexpr uint8 RANGER_ADVANTAGE_CAST_EVENT = 30;
 constexpr uint8 RANGER_ARCHERY_MASTER_EVENT = 31;
 
-constexpr uint32 SPELL_CULTIST_TWILIGHT_SHIELDTOSS_SLOW = 524880;
-
 constexpr std::array<uint32, 3> GUARDIAN_FORMATIONS =
 {{
     SPELL_GUARDIAN_TOWER_FORMATION,
@@ -797,7 +795,7 @@ void ApplyRangerOffensiveSpellContracts(SpellInfo* spellInfo)
         return;
 
     bool const toxicDart = IsRangerToxicDart(spellInfo->Id);
-    bool const precisionShot = spellInfo->Id == 500075 || IsSpellInRange(spellInfo->Id, 572108, 572113);
+    bool const precisionShot = IsRangerPrecisionShot(spellInfo->Id);
     if (toxicDart || precisionShot)
     {
         SpellEffectInfo const& damage = spellInfo->Effects[EFFECT_0];
@@ -807,17 +805,20 @@ void ApplyRangerOffensiveSpellContracts(SpellInfo* spellInfo)
         SpellEffectInfo& helper = spellInfo->Effects[EFFECT_1];
         if (!expectedDamage || spellInfo->DmgClass != SPELL_DAMAGE_CLASS_RANGED ||
             (toxicDart && (helper.Effect != SPELL_EFFECT_TRIGGER_SPELL ||
-                (helper.TriggerSpell != 681293 && helper.TriggerSpell != 807821))))
+                (helper.TriggerSpell != 681293 && helper.TriggerSpell != 807821))) ||
+            (precisionShot && spellInfo->Effects[EFFECT_2].Effect != SPELL_EFFECT_APPLY_AURA))
         {
             LOG_ERROR("coa", "Skipped unexpected Ranger offensive spell {}", spellInfo->Id);
             return;
         }
 
-        spellInfo->AttributesEx &= ~SPELL_ATTR1_ALLOW_WHILE_STEALTHED;
         if (toxicDart)
         {
+            spellInfo->AttributesEx &= ~SPELL_ATTR1_ALLOW_WHILE_STEALTHED;
             helper.TriggerSpell = 807821;
         }
+        else
+            spellInfo->Effects[EFFECT_2].ChainTarget = 0;
     }
 
     if (spellInfo->Id == 570017)
@@ -837,23 +838,6 @@ bool IsRangerBountyHunterTrigger(uint32 spellId)
 {
     return IsRangerFlank(spellId) ||
         spellId == SPELL_RANGER_RUSTY_SHIV_DAMAGE;
-}
-
-bool IsCultistTwilightShieldtoss(uint32 spellId)
-{
-    switch (spellId)
-    {
-        case 503487:
-        case 503488:
-        case 524876:
-        case 572140:
-        case 572141:
-        case 572715:
-        case 804208:
-            return true;
-        default:
-            return false;
-    }
 }
 
 void AddRangerAdvantage(Player* player, uint8 amount)
@@ -979,9 +963,9 @@ void HandleRangerAdvantageSpent(Player* player, uint8 amount)
 {
     if (player->HasAura(SPELL_RANGER_RUB_IT_IN))
     {
-        for (uint8 index = 0; index < amount; ++index)
-            if (roll_chance_i(RANGER_ADVANTAGE_REFUND_CHANCE))
-                AddRangerAdvantage(player, 1);
+        uint32 const chance = std::min<uint32>(100u, uint32(amount) * RANGER_ADVANTAGE_REFUND_CHANCE);
+        if (roll_chance_i(chance))
+            AddRangerAdvantage(player, 1);
     }
 
     if (player->HasAura(SPELL_RANGER_SNIPERS_FOCUS))
@@ -1116,6 +1100,11 @@ void ApplyClientSpellCharges(SpellInfo* spellInfo)
     spellInfo->ChargeRecoveryKey = ChargeRankRoot(spellInfo->Id);
     spellInfo->ChargeCategoryId = charge->second.Category;
 }
+}
+
+bool IsRangerPrecisionShot(std::uint32_t spellId)
+{
+    return spellId == 500075 || IsSpellInRange(spellId, 572108, 572113);
 }
 
 void ApplyAscensionClassMechanics(SpellInfo* spellInfo)
@@ -1436,12 +1425,6 @@ void HandleAscensionClassMechanicsHit(Spell* spell, Player* player,
         return;
     }
 
-    if (player->getClass() == CLASS_CULTIST && IsCultistTwilightShieldtoss(spellId))
-    {
-        player->CastSpell(target, SPELL_CULTIST_TWILIGHT_SHIELDTOSS_SLOW, true);
-        return;
-    }
-
     if (player->getClass() != CLASS_RANGER)
         return;
 
@@ -1470,7 +1453,15 @@ void HandleAscensionClassMechanicsCast(Spell* spell)
             player->CastSpell(target, 281295, true);
     }
     if (player->getClass() == CLASS_RANGER)
+    {
         HandleRangerAdvantageCast(spell, player);
+        if (IsRangerPrecisionShot(info->Id) &&
+            !spell->HasTriggeredCastFlag(TRIGGERED_IGNORE_AURA_INTERRUPT_FLAGS))
+        {
+            player->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_CAST, 0, false, info);
+            player->RemoveAurasWithInterruptFlags(AURA_INTERRUPT_FLAG_SPELL_ATTACK, 0, false, info);
+        }
+    }
 
     if (player->getClass() == CLASS_RANGER &&
         info->CasterAuraSpell == SPELL_RANGER_ADVANTAGE)

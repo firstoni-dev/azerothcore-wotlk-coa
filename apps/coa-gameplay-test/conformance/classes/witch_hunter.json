@@ -1592,7 +1592,7 @@
       },
       "event_metric": "spell_damage_count",
       "proc_spell": 567570,
-      "proc_spell_source": "StrikeShadowRage casts 567570 (AscensionWitchHunterEvents.cpp:87-91); the damage log credits the owner, so the events are read on the caster side",
+      "proc_spell_source": "StrikeShadowRage casts 567570 from the hound with attacker->GetGUID() as originalCaster (AscensionWitchHunterEvents.cpp), so the damage log credits the hound (entry 50124).",
       "events_per_proc": 1,
       "handler": "aura_ascension_witch_hunter_event Check case 804192 (AscensionWitchHunterEvents.cpp:210-213) passes an outgoing direct melee auto attack of the hound; CleaveShadowRage (:96-99) rolls CalcProcChance of spell_proc 804192 (DBC ProcChance 50) and calls StrikeShadowRage",
       "dbc": {
@@ -1607,13 +1607,15 @@
       },
       "internal_cooldown_ms": 0,
       "trial_excluded_spells": [
-        706332
+        706332,
+        567570
       ],
-      "trial_excluded_reason": "the tooltip's trials are auto attacks; the hound's 706332 hits (DBC Effect[1] 2 SCHOOL_DAMAGE, DmgClass 2, logged as spell damage) are spell hits, not auto attacks, so they are not trials (the handler's Check case 804192, AscensionWitchHunterEvents.cpp:210-213, passes PROC_FLAG_DONE_MELEE_AUTO_ATTACK only)",
+      "trial_excluded_reason": "the tooltip's trials are auto attacks; the hound's 706332 hits (DBC Effect[1] 2 SCHOOL_DAMAGE, DmgClass 2, logged as spell damage) and 567570 Shadow Rage procs (logged as spell damage from the hound) are spell hits, not auto attacks, so they are not trials (the handler's Check case 804192, AscensionWitchHunterEvents.cpp, passes PROC_FLAG_DONE_MELEE_AUTO_ATTACK only)",
       "residual_target": 0.001,
       "min_detectable": 5,
       "min_parts": 110,
-      "dummy_distance": 17.5
+      "dummy_distance": 17.5,
+      "event_actor": "minion"
     },
     {
       "aura": 706365,
@@ -2153,20 +2155,16 @@
         ]
       },
       "critical": false,
-      "trials": 8,
+      "trials": 10,
       "cast_power": 500,
       "cast_wait_ms": 3000,
       "cast_unit_auras": [
-        [
-          984954,
-          1
-        ],
         [
           823764,
           1
         ]
       ],
-      "expected_source": "$s2 = 5 (705465 EffectBasePoints[1] 4 + EffectDieSides[1] 1): Effect[1] 190 SPELL_EFFECT_ASCENSION_APPLY_AURA_TO_SUMMONS with aura 79 SPELL_AURA_MOD_DAMAGE_PERCENT_DONE, EffectMiscValue[1] 32 (Shadow), radius index 12 (Spell.dbc read with apps/coa-dbc/inspect_dbc.py). The Lesser Shadow Hound 50224 summoned by Houndmaster's Call 802273 (705450 known in both arms) casts the Shadow strike 706332 twice per leap; the strike's 706332 hits of entry 50224 are read in total and count with the talent 705465 learned (treatment) and not learned (control), non-critical only, so the mean hit ratio is 1.05."
+      "expected_source": "$s2 = 5 (705465 EffectBasePoints[1] 4 + EffectDieSides[1] 1): Effect[1] 190 SPELL_EFFECT_ASCENSION_APPLY_AURA_TO_SUMMONS with aura 79 SPELL_AURA_MOD_DAMAGE_PERCENT_DONE, EffectMiscValue[1] 32 (Shadow), radius index 12 (Spell.dbc read with apps/coa-dbc/inspect_dbc.py). The Lesser Shadow Hound 50224 summoned by Houndmaster's Call 802273 (705450 known in both arms) casts the Shadow strike 706332 twice per leap; the strike's 706332 hits of entry 50224 are read in total and count with the talent 705465 learned (treatment) and not learned (control), non-critical only, so the mean hit ratio is 1.05. 984954 is omitted on the owner because Houndmaster's Call 706332 inherits the owner's ranged crit chance (OnSpellCritChance in AscensionWitchHunterAbilities.cpp), so only non-critical hits are judged."
     },
     {
       "spell": 707861,
@@ -2190,20 +2188,16 @@
         ]
       },
       "critical": false,
-      "trials": 8,
+      "trials": 10,
       "cast_power": 500,
       "cast_wait_ms": 3000,
       "cast_unit_auras": [
-        [
-          984954,
-          1
-        ],
         [
           823764,
           1
         ]
       ],
-      "expected_source": "$s2 = 10 (707861 EffectBasePoints[1] 9 + EffectDieSides[1] 1): Effect[1] 190 SPELL_EFFECT_ASCENSION_APPLY_AURA_TO_SUMMONS with aura 79 SPELL_AURA_MOD_DAMAGE_PERCENT_DONE, EffectMiscValue[1] 32 (Shadow), radius index 12 (Spell.dbc read with apps/coa-dbc/inspect_dbc.py). The Lesser Shadow Hound 50224 summoned by Houndmaster's Call 802273 (705450 known in both arms) casts the Shadow strike 706332 twice per leap; the strike's 706332 hits of entry 50224 are read in total and count with the talent 707861 learned (treatment) and not learned (control), non-critical only, so the mean hit ratio is 1.10."
+      "expected_source": "$s2 = 10 (707861 EffectBasePoints[1] 9 + EffectDieSides[1] 1): Effect[1] 190 SPELL_EFFECT_ASCENSION_APPLY_AURA_TO_SUMMONS with aura 79 SPELL_AURA_MOD_DAMAGE_PERCENT_DONE, EffectMiscValue[1] 32 (Shadow), radius index 12 (Spell.dbc read with apps/coa-dbc/inspect_dbc.py). The Lesser Shadow Hound 50224 summoned by Houndmaster's Call 802273 (705450 known in both arms) casts the Shadow strike 706332 twice per leap; the strike's 706332 hits of entry 50224 are read in total and count with the talent 707861 learned (treatment) and not learned (control), non-critical only, so the mean hit ratio is 1.10. 984954 is omitted on the owner because Houndmaster's Call 706332 inherits the owner's ranged crit chance (OnSpellCritChance in AscensionWitchHunterAbilities.cpp), so only non-critical hits are judged."
     },
     {
       "spell": 680255,
@@ -8608,13 +8602,9 @@
       "minimum_hits": 2,
       "cast_power": 500,
       "settle_ms": 3000,
-      "contract_note": "Six Houndmaster's Call 802273 casts per arm, 3 s apart with the cooldown reset, each summons one Lesser Shadow Hound 50224 (803886 summons it once) and calls the owned hounds to leap, so every cast opens its own called leap inside the 20 s auto-leap (AscensionWitchHunterSummons.cpp:115, :135) and the 15 s life of a hound, whatever one leap delivers (run 1 of final08 counted two strikes, run 2 one: insufficient_trials). Sizing: a leap delivers two strikes each, so six leaps give at least twelve strikes; even if each strike failed to land with probability 0.3 (an assumption, a worse rate than the two final08 runs show), the chance of fewer than the two usable hits required is 12 x 0.3^11 x 0.7 + 0.3^12 = 1.5e-05. The text says the leap deals two strikes of the figure each: the labels count (non-critical hits) and critical_hits give the strikes of the leap, with crits and partial resists removed on the caster as precondition fixtures (984954, 823764) the count is the two casts of 706332 (AscensionWitchHunterSummons.cpp:226-229), at least two usable hits are required and the explanation shows how many, and each hit is judged against the whole figure, unresisted.",
+      "contract_note": "Six Houndmaster's Call 802273 casts per arm, 3 s apart with the cooldown reset, each summons one Lesser Shadow Hound 50224 (803886 summons it once) and calls the owned hounds to leap, so every cast opens its own called leap inside the 20 s auto-leap (AscensionWitchHunterSummons.cpp:115, :135) and the 15 s life of a hound, whatever one leap delivers (run 1 of final08 counted two strikes, run 2 one: insufficient_trials). Sizing: a leap delivers two strikes each, so six leaps give at least twelve strikes; even if each strike failed to land with probability 0.3 (an assumption, a worse rate than the two final08 runs show), the chance of fewer than the two usable hits required is 12 x 0.3^11 x 0.7 + 0.3^12 = 1.5e-05. The text says the leap deals two strikes of the figure each: the labels count (non-critical hits) and critical_hits give the strikes of the leap; partial resists are removed on the caster as a precondition fixture (823764), while 984954 is omitted on the owner because Houndmaster's Call 706332 inherits the owner's ranged crit chance (OnSpellCritChance in AscensionWitchHunterAbilities.cpp), so only non-critical hits are judged. The count is the two casts of 706332 (AscensionWitchHunterSummons.cpp:226-229), at least two usable hits are required and the explanation shows how many, and each hit is judged against the whole figure, unresisted.",
       "observe_source": "AscensionWitchHunterSummons.cpp:216-229: one called leap of the Lesser Shadow Hound 50224 casts 706332 twice (:226-229) at value x 0.3 (:221-222), each cast alone one strike. SummonHounds(player, 1, ...) (AscensionWitchHunterSummons.cpp:68-84, AscensionWitchHunterAbilities.cpp:471-474) summons one hound per cast; the treatment arm measures the 706332 hits of entry 50224 over its six calls, each within a window under 20 s (the auto-leap, :115, :135). Each strike is judged against the figure of the text ${0.3*($706332m2*315/225*(0.0267291844060354+0.0048541098014737*$pl+0.0001859597762293*$pl*$pl)+$RAP*0.55+$pl*2)} at the measured stats; the control arm (705450 not known, 802273 cast) must show no 706332 hit from entry 50224.",
       "caster_auras": [
-        [
-          984954,
-          1
-        ],
         [
           823764,
           1
@@ -8646,12 +8636,8 @@
       "cast_power": 500,
       "settle_ms": 3000,
       "contract_note": "Six casts per arm, each a Decimate 804194 cast at the caster then a Houndmaster's Call 802273 (cooldowns reset before each cast, 3 s apart), each summons one Lesser Shadow Hound 50224 and calls the owned hounds to leap, so every cast opens its own called leap inside the 20 s auto-leap (AscensionWitchHunterSummons.cpp:115, :135) and the 15 s life of a hound, whatever one leap delivers (final08 run 1 counted one hit: insufficient_trials). Sizing: a leap delivers two strikes each, so six leaps give at least twelve strikes; even if each strike failed to land with probability 0.3 (an assumption), the chance of fewer than the two usable hits required is 12 x 0.3^11 x 0.7 + 0.3^12 = 1.5e-05. Each hit is judged against the figure of the text x 1.3, unresisted.",
-      "observe_source": "Decimate 804194 (\"granting them $s1% increased damage\", $s1 = 30: EffectBasePoints[0] 29 + 1): Effect[0] 190 SPELL_EFFECT_ASCENSION_APPLY_AURA_TO_SUMMONS with aura 79 SPELL_AURA_MOD_DAMAGE_PERCENT_DONE, EffectMiscValue[0] 127 (every school), EffectRadiusIndex[0] 12; UnitAura::FillTargetMap (SpellAuras.cpp:2952-2969) applies it to the caster's summons, and Aura::UpdateOwner refreshes that target list every 500 ms (UPDATE_TARGET_MAP_INTERVAL, SpellAuras.cpp:46, :736-737), so a hound summoned after the cast carries it within 500 ms. Decimate is cast at the caster first, then a Houndmaster's Call 802273 with 705450 known summons one Lesser Shadow Hound 50224 that leaps at the dummy 20 yd away (802273 RangeIndex 36, 45 yd): the leap (MoveJump at 24 yd/s, AscensionWitchHunterSummons.cpp:133) lands after about 830 ms and the landing check (500 ms, then every 250 ms, :134, :205-214) strikes on the first check in melee range, after the aura has reached the hound. The hound casts 706332 twice from its own unit (:226-229), so its SPELL_AURA_MOD_DAMAGE_PERCENT_DONE multiplies each strike: the figure of the text x 1.3 (multiplier). Crits (984954) and partial resists (823764) are removed on the caster as precondition fixtures; the control arm (705450 not known) must show no 706332 hit from entry 50224; the one_leap entry on the same build is the arm without Decimate.",
+      "observe_source": "Decimate 804194 (\"granting them $s1% increased damage\", $s1 = 30: EffectBasePoints[0] 29 + 1): Effect[0] 190 SPELL_EFFECT_ASCENSION_APPLY_AURA_TO_SUMMONS with aura 79 SPELL_AURA_MOD_DAMAGE_PERCENT_DONE, EffectMiscValue[0] 127 (every school), EffectRadiusIndex[0] 12; UnitAura::FillTargetMap (SpellAuras.cpp:2952-2969) applies it to the caster's summons, and Aura::UpdateOwner refreshes that target list every 500 ms (UPDATE_TARGET_MAP_INTERVAL, SpellAuras.cpp:46, :736-737), so a hound summoned after the cast carries it within 500 ms. Decimate is cast at the caster first, then a Houndmaster's Call 802273 with 705450 known summons one Lesser Shadow Hound 50224 that leaps at the dummy 20 yd away (802273 RangeIndex 36, 45 yd): the leap (MoveJump at 24 yd/s, AscensionWitchHunterSummons.cpp:133) lands after about 830 ms and the landing check (500 ms, then every 250 ms, :134, :205-214) strikes on the first check in melee range, after the aura has reached the hound. The hound casts 706332 twice from its own unit (:226-229), so its SPELL_AURA_MOD_DAMAGE_PERCENT_DONE multiplies each strike: the figure of the text x 1.3 (multiplier). Partial resists (823764) are removed on the caster as a precondition fixture, while 984954 is omitted on the owner because Houndmaster's Call 706332 inherits the owner's ranged crit chance (OnSpellCritChance in AscensionWitchHunterAbilities.cpp), so only non-critical hits are judged; the control arm (705450 not known) must show no 706332 hit from entry 50224; the one_leap entry on the same build is the arm without Decimate.",
       "caster_auras": [
-        [
-          984954,
-          1
-        ],
         [
           823764,
           1
@@ -8777,7 +8763,7 @@
           1
         ]
       ],
-      "observe_source": "804192 Effect[1] and Effect[2] are SPELL_EFFECT_ASCENSION_APPLY_AURA_TO_SUMMONS on the caster's summons; Effect[2] aura 231 BasePoints 56 becomes a dummy in the class script (AscensionWitchHunterCompletion.cpp:226-228). Shadowblast 804191 with Shadow Rage 705455 held grants 804192 to the owner's hounds within its Effect[1] radius (ApplyShadowblastTalents, GrantShadowRageToHounds, AscensionWitchHunterAbilities.cpp:46-63, :349-350); a Lesser Shadow Hound 50224 from a Houndmaster's Call 802273 with 705450 known (:469-472) exists when the Shadowblast is cast. The hound's auto attacks roll the aura's 50% (case 804192, AscensionWitchHunterEvents.cpp:424-425, StrikeShadowRage :87-91): Shadow Rage damage 567570 from the hound for the effect amount plus 0.15 x the owner's ranged attack power. Partial resists are removed on the caster as a precondition fixture (823764); crits are not removed because 984954 raises the melee crit chance (aura 52 +101) and 567570 is a melee class hit (DmgClass 2): a diagnostic run with it read 4 of 4 hits critical, and only non-critical hits are judged. The 567570 hits of entry 50224 over six calls, each about 8 s of hound life after the Shadowblast, are judged against the tooltip figure at the measured stats; the control arm makes the Call without the Shadowblast, so the hound never carries 804192 and must show no 567570 hit. The hit is read on the caster side (no caster_entry): StrikeShadowRage casts 567570 from the hound with the owner as original caster (AscensionWitchHunterEvents.cpp:87-91), so the damage log credits the owner and a filter on the hound's entry reads 0 (a diagnostic run read 5 hits without the filter, 0 with entry 50224). Residual failure probability (cycle 13 resize from 6 calls, D-197): the final12 pair read 22 and 17 usable (non-critical) hits over 6 calls, about 3.2 per call; with 10 calls the mean is about 32 against the minimum of 8, a normal margin of 4.3 sd (sd at most the root of the mean, 5.7), about 1e-5 per run and 2e-5 per pair. The 98 versus 91 reading of the amount is the owner-held Q-wh-19 and is not part of this sizing.",
+      "observe_source": "804192 Effect[1] and Effect[2] are SPELL_EFFECT_ASCENSION_APPLY_AURA_TO_SUMMONS on the caster's summons; Effect[2] aura 231 BasePoints 56 becomes a dummy in the class script (AscensionWitchHunterCompletion.cpp:226-228). Shadowblast 804191 with Shadow Rage 705455 held grants 804192 to the owner's hounds within its Effect[1] radius (ApplyShadowblastTalents, GrantShadowRageToHounds, AscensionWitchHunterAbilities.cpp:46-63, :349-350); a Lesser Shadow Hound 50224 from a Houndmaster's Call 802273 with 705450 known (:469-472) exists when the Shadowblast is cast. The hound's auto attacks roll the aura's 50% (case 804192, AscensionWitchHunterEvents.cpp:424-425, StrikeShadowRage :87-91): Shadow Rage damage 567570 from the hound for the effect amount plus 0.15 x the owner's ranged attack power. Partial resists are removed on the caster as a precondition fixture (823764); crits are not removed because 984954 raises the melee crit chance (aura 52 +101) and 567570 is a melee class hit (DmgClass 2): a diagnostic run with it read 4 of 4 hits critical, and only non-critical hits are judged. The 567570 hits of entry 50224 over six calls, each about 8 s of hound life after the Shadowblast, are judged against the tooltip figure at the measured stats; the control arm makes the Call without the Shadowblast, so the hound never carries 804192 and must show no 567570 hit. The hit is read on entry 50224: StrikeShadowRage casts 567570 from the hound with attacker->GetGUID() as originalCaster (AscensionWitchHunterEvents.cpp), so the damage log credits the hound (entry 50224). Residual failure probability (cycle 13 resize from 6 calls, D-197): the final12 pair read 22 and 17 usable (non-critical) hits over 6 calls, about 3.2 per call; with 10 calls the mean is about 32 against the minimum of 8, a normal margin of 4.3 sd (sd at most the root of the mean, 5.7), about 1e-5 per run and 2e-5 per pair. The 98 versus 91 reading of the amount is the owner-held Q-wh-19 and is not part of this sizing. Filtered by caster_entry 50224 because StrikeShadowRage casts 567570 from the hound with attacker->GetGUID() as originalCaster.",
       "value_spell": 804192,
       "value_effect": 2,
       "control_casts": [
@@ -8785,7 +8771,8 @@
           802273,
           "dummy"
         ]
-      ]
+      ],
+      "caster_entry": 50224
     },
     {
       "spell": 804192,
@@ -8821,7 +8808,7 @@
           1
         ]
       ],
-      "observe_source": "As the hound_strike entry, with the ranged attack power term of the text (D-57): QA Test +1000 Melee and Ranged AP 10031 is set on the caster before its stats are measured (a precondition fixture; the claim is the 0.15 x ranged attack power term that StrikeShadowRage reads from the owner, AscensionWitchHunterEvents.cpp:84-92), so the model reads the higher ranged attack power: server amount 56 + int32(0.15 x 1237 = 185.55) = 241 against 91 at the reference 237, tooltip 241.83. A text that kept $AP*0.15 would read 56.28 + 0.15 x the measured melee attack power, which 10031 raises alike, so the contrast with the base entry separates a working coefficient (+150) from none (+0); the RAP and AP readings are told apart by the base entry at 237 RAP against 282 AP. Same 10 calls, minimum 8 hits and residual sizing as the base entry (about 2e-5 per pair).",
+      "observe_source": "As the hound_strike entry, with the ranged attack power term of the text (D-57): QA Test +1000 Melee and Ranged AP 10031 is set on the caster before its stats are measured (a precondition fixture; the claim is the 0.15 x ranged attack power term that StrikeShadowRage reads from the owner, AscensionWitchHunterEvents.cpp:84-92), so the model reads the higher ranged attack power: server amount 56 + int32(0.15 x 1237 = 185.55) = 241 against 91 at the reference 237, tooltip 241.83. A text that kept $AP*0.15 would read 56.28 + 0.15 x the measured melee attack power, which 10031 raises alike, so the contrast with the base entry separates a working coefficient (+150) from none (+0); the RAP and AP readings are told apart by the base entry at 237 RAP against 282 AP. Same 10 calls, minimum 8 hits and residual sizing as the base entry (about 2e-5 per pair). Filtered by caster_entry 50224 because StrikeShadowRage casts 567570 from the hound with attacker->GetGUID() as originalCaster.",
       "value_spell": 804192,
       "value_effect": 2,
       "control_casts": [
@@ -8835,7 +8822,8 @@
           10031,
           1
         ]
-      ]
+      ],
+      "caster_entry": 50224
     },
     {
       "spell": 680275,
@@ -8944,10 +8932,10 @@
           "dummy"
         ]
       ],
-      "trials": 8,
+      "trials": 10,
       "minimum_hits": 8,
       "settle_ms": 3000,
-      "observe_source": "As the hit entry, with the ranged attack power term of the text: QA Test +1000 Melee and Ranged AP 10031 is set on the caster before its stats are measured (a precondition fixture; the claim is the 0.55 x ranged attack power term, AscensionWitchHunterSummons.cpp:217-218), so the model reads the higher ranged attack power and the figure rises by 0.3 x 0.55 x 1000 = 165 per strike. Crits (984954) and partial resists (823764) are removed on the caster as precondition fixtures, so every hit is the figure.",
+      "observe_source": "As the hit entry, with the ranged attack power term of the text: QA Test +1000 Melee and Ranged AP 10031 is set on the caster before its stats are measured (a precondition fixture; the claim is the 0.55 x ranged attack power term, AscensionWitchHunterSummons.cpp:217-218), so the model reads the higher ranged attack power and the figure rises by 0.3 x 0.55 x 1000 = 165 per strike. Partial resists (823764) are removed on the caster as a precondition fixture, while 984954 is omitted on the owner because Houndmaster's Call 706332 inherits the owner's ranged crit chance (OnSpellCritChance in AscensionWitchHunterAbilities.cpp), so only non-critical hits are judged.",
       "cast_power": 500,
       "variant": "rap",
       "label_suffix": "rap",
@@ -8958,10 +8946,6 @@
         ]
       ],
       "caster_auras": [
-        [
-          984954,
-          1
-        ],
         [
           823764,
           1
@@ -9000,16 +8984,12 @@
       "settle_ms": 3000,
       "caster_auras": [
         [
-          984954,
-          1
-        ],
-        [
           823764,
           1
         ]
       ],
       "unresisted": true,
-      "contract_note": "Houndmaster's Whistle 801343 summons the Shadowhound 50124 in both arms (a precondition); the treatment arm then casts Houndmaster's Call 802273 at the dummy and the hound leaps and casts Houndmaster's Call 706332 twice (AscensionWitchHunterSummons.cpp:216-229, no 0.3 factor for entry 50124), each strike judged against the whole figure of the text at the measured stats, unresisted, crits and partial resists removed on the caster as precondition fixtures (984954, 823764). The control arm (whistle only, no call) must show no 706332 hit from entry 50124 inside the 3000 ms settle, before the uncommanded auto-leap. Review-a I-2, mentor D-475: strikes_per_cast 2 reads the 706332 casts of the hound before each call and after its settle, two per call (the leap casts 706332 twice, AscensionWitchHunterSummons.cpp:224-227), and lists landed, usable, critical and not-landed strikes per run; a server casting one strike per call alerts in every trial.",
+      "contract_note": "Houndmaster's Whistle 801343 summons the Shadowhound 50124 in both arms (a precondition); the treatment arm then casts Houndmaster's Call 802273 at the dummy and the hound leaps and casts Houndmaster's Call 706332 twice (AscensionWitchHunterSummons.cpp:216-229, no 0.3 factor for entry 50124), each strike judged against the whole figure of the text at the measured stats, unresisted; partial resists are removed on the caster as a precondition fixture (823764), while 984954 is omitted on the owner because Houndmaster's Call 706332 inherits the owner's ranged crit chance (OnSpellCritChance in AscensionWitchHunterAbilities.cpp), so only non-critical hits are judged. The control arm (whistle only, no call) must show no 706332 hit from entry 50124 inside the 3000 ms settle, before the uncommanded auto-leap. Review-a I-2, mentor D-475: strikes_per_cast 2 reads the 706332 casts of the hound before each call and after its settle, two per call (the leap casts 706332 twice, AscensionWitchHunterSummons.cpp:224-227), and lists landed, usable, critical and not-landed strikes per run; a server casting one strike per call alerts in every trial.",
       "observe_source": "802273 text (O-39, rev_20261117_01): ${($706332m2+90)*$<scalingbp>+$RAP*0.55}: 706332 Effect[1] SCHOOL_DAMAGE EffectBasePoints 224 + 1 = $706332m2 225; the server implements (m2 + 90) as value x 315 / 225 plus 0.55 x ranged attack power (AscensionWitchHunterSummons.cpp:216-229). The effect_value read of 802273 (CalcValue of 706332 Effect[1], 222 at the measured level, before the script) cannot show the 315/225 factor or the attack power term, so the strike's own hit is the proof.",
       "strikes_per_cast": 2
     },
@@ -19434,7 +19414,7 @@
         ]
       ],
       "cast_spell": 802273,
-      "target_rank": 567570,
+      "target_rank": 562030,
       "caster_entry": 50124,
       "repeats": 1,
       "settle_ms": 58000,
@@ -19456,7 +19436,7 @@
           }
         ],
         "creature_spells": [
-          567570,
+          562030,
           706332,
           800697,
           500181,
@@ -19464,7 +19444,7 @@
           500036
         ]
       },
-      "radius_reason": "570726 gives the owner the aura that the class script mirrors onto the hound as Rampaging Frenzy 562027 within its 1 s refresh (AscensionWitchHunterSummons.cpp:184-187, removed again when the owner lacks 570726; ProcFlags 4, ProcChance 100, spell_proc HitMask 9283: landed swings only); the hound's outgoing melee auto attack casts the damage spell 567570 on the first other valid enemy within 5 yd of its victim, never the victim (AscensionWitchHunterEvents.cpp:432-443, Nearby(other, 5.0f), one target per swing), read by the hound's caster entry 50124 (run 20261116-191718: the damage log names the hound as caster, so reads by the player GUID stay 0). A Houndmaster's Whistle 801343 raises the Shadowhound 50124, then Houndmaster's Call 802273 (RangeIndex 36, 0 to 45 yd) sends it at the primary dummy 3 yd away; the two extra dummies stand 1.33 and 2.67 yd from the primary (primary_distance_reads, under the 5 yd), the far dummy 10 yd from it. Shadowblast 804191 is dropped (refused with 128 SPELL_FAILED_TOO_CLOSE at 3 yd in the f-m3 runs). 567570 is DmgClass 2 (SPELL_DAMAGE_CLASS_MELEE, Spell.dbc, SharedDefines.h:1666), so Unit::SpellHitResult sends it to MeleeSpellHitResult (Unit.cpp:4169-4170, 3766): a miss roll (MeleeSpellMissChance, 5% base, clamped to 0 at Unit.cpp:16888), then dodge, parry and block. Two fixture auras are set by the harness on the two extra dummies only, so an avoided swing cannot hide a missing cleave: 984584 effect 0 is SPELL_AURA_ASCENSION_SUPPRESS_AVOIDANCE (326) at -500, at or below the -100 that turns dodge, parry and block off (Unit.cpp:3898), and 530014 effect 1 is SPELL_AURA_MOD_ATTACKER_MELEE_HIT_CHANCE (184) forced to 100 by set_aura amount, which lowers the victim miss chance by 100 and clamps it to 0; each read (aura_amount) must hold its amount on every extra dummy in both phases. The subject, the 570726 proc on each landed hound swing, is untouched. 28 landed swings per phase (58000 ms at the 2000 ms hound swing measured in f-m12). With two candidates in range the stated 1 additional enemy is judged as a count per landed hound swing (swing_cleave): a control phase without 570726, then 570726 learned; Shadow Rage 804192 is not held, so the cleave is the only source of 567570."
+      "radius_reason": "570726 gives the owner the aura that the class script mirrors onto the hound as Rampaging Frenzy 562027 within its 1 s refresh (AscensionWitchHunterSummons.cpp:184-187, removed again when the owner lacks 570726; ProcFlags 4, ProcChance 100, spell_proc HitMask 9283: landed swings only); the hound's outgoing melee auto attack casts the Physical cleave spell 562030 on the first other valid enemy within 5 yd of its victim, never the victim (AscensionWitchHunterEvents.cpp:432-443, Nearby(other, 5.0f), one target per swing), read by the hound's caster entry 50124 (run 20261116-191718: the damage log names the hound as caster, so reads by the player GUID stay 0). A Houndmaster's Whistle 801343 raises the Shadowhound 50124, then Houndmaster's Call 802273 (RangeIndex 36, 0 to 45 yd) sends it at the primary dummy 3 yd away; the two extra dummies stand 1.33 and 2.67 yd from the primary (primary_distance_reads, under the 5 yd), the far dummy 10 yd from it. Shadowblast 804191 is dropped (refused with 128 SPELL_FAILED_TOO_CLOSE at 3 yd in the f-m3 runs). 562030 is DmgClass 2 (SPELL_DAMAGE_CLASS_MELEE, Spell.dbc, SharedDefines.h:1666), so Unit::SpellHitResult sends it to MeleeSpellHitResult (Unit.cpp:4169-4170, 3766): a miss roll (MeleeSpellMissChance, 5% base, clamped to 0 at Unit.cpp:16888), then dodge, parry and block. Two fixture auras are set by the harness on the two extra dummies only, so an avoided swing cannot hide a missing cleave: 984584 effect 0 is SPELL_AURA_ASCENSION_SUPPRESS_AVOIDANCE (326) at -500, at or below the -100 that turns dodge, parry and block off (Unit.cpp:3898), and 530014 effect 1 is SPELL_AURA_MOD_ATTACKER_MELEE_HIT_CHANCE (184) forced to 100 by set_aura amount, which lowers the victim miss chance by 100 and clamps it to 0; each read (aura_amount) must hold its amount on every extra dummy in both phases. The subject, the 570726 proc on each landed hound swing, is untouched. 28 landed swings per phase (58000 ms at the 2000 ms hound swing measured in f-m12). With two candidates in range the stated 1 additional enemy is judged as a count per landed hound swing (swing_cleave): a control phase without 570726, then 570726 learned; Shadow Rage 804192 is not held, so the cleave is the only source of 562030."
     },
     {
       "spell": 500055,
@@ -22663,13 +22643,13 @@
       "target": "dummy",
       "dummy_distance": 17.5,
       "disable_regeneration": true,
-      "metric": "power",
+      "metric": "spell_energize_count",
       "fields": {
-        "power": 1
+        "spell": 521239
       },
       "wait_ms": 15000,
       "expire_ms": 3000,
-      "observe_source": "Auto Shot 75 is cast at the dummy at 17.5 yd in both phases and left to repeat for 15000 ms (about eight shots at the hasted 2100 ms / 1.15 ranged speed); the caster's Rage is set to 0 before each phase (phase_power) and read before the cast and after the wait. Control (before, 92093 not learned): 0 Rage. After 92093 learned: at least 1 Rage. The tooltip states no amount. Per-shot miss chance measured at 0 of 271 shots (upper bound 3.34% at 99.99%), so the residual failure probability is at most 4.5e-11 per run.",
+      "observe_source": "Auto Shot 75 is cast at the dummy at 17.5 yd in both phases and left to repeat for 15000 ms (about eight shots at the hasted 2100 ms / 1.15 ranged speed); the count of Energize Rage 521239 (Spell.dbc: Effect[0] SPELL_EFFECT_ENERGIZE Rage, BasePoints 19 + DieSides 79, Rank \"Houndmaster ONLY\") cast on the caster is read before the cast and after the wait. Every Witch Hunter Auto Shot pays damage-based Rage through Unit::DealDamage (RewardRage with weapon speed factor 0), so the power reading no longer isolates Deadeye; its own Rage is the 521239 energize per shot (aura_ascension_witch_hunter_event, case 92093). Control (before, 92093 not learned): 0 energizes. After 92093 learned: at least 1. Reference search 2026-12-18: coa-history 521239: 1428 SPELL_ENERGIZE events across 9 logs (2..9 Rage, mean 5.0). Per-shot miss chance measured at 0 of 271 shots (upper bound 3.34% at 99.99%), so the residual failure probability is at most 4.5e-11 per run.",
       "cast_power": 0,
       "phase_power": [
         1,
@@ -22889,8 +22869,8 @@
         "spell": 706241
       },
       "wait_ms": 3300,
-      "expire_ms": 2000,
-      "observe_source": "706241 StackAmount 10 ($706241u), EffectBasePoints[0] 14 + 1 = 15 per stack ($706241m1), DurationIndex 509 (1200 ms); the maximum of the clause is 10 x 15 = 150%. The class script casts 706241 on the caster for every Witchbane shot 704342 of a channel while 706240 is known (AscensionWitchHunterAbilities.cpp:148-151) and no longer removes it at a channel start or end (fix 7917649eec, mentor D-148, D-152), so the stacks carry across back-to-back casts and drop 1200 ms after the last shot. Witchbane 574320 channels 3000 ms with a 750 ms period and an extra initial period (five shots per cast). Three real Witchbane casts at the dummy (two setup casts, then the timed one, each 3300 ms apart so a shot is never more than 1200 ms old when the next cast begins) make 15 shots, more than the cap: the stack count of 706241 on the caster is read 3300 ms after the third cast began, 300 ms after its last shot, and must be 10 (the cap, not 15). Control (before, 706240 not learned): the same three casts leave no 706241 (0). Witchbane's Rage (cast_power 1000 for the timed cast, the flat cost for each setup cast) is a precondition fixture."
+      "expire_ms": 5000,
+      "observe_source": "706241 StackAmount 10 ($706241u), EffectBasePoints[0] 14 + 1 = 15 per stack ($706241m1), DurationIndex 509 (1200 ms in DBC, kept for PvP targets and overridden to 4000 ms via SPELLVALUE_AURA_DURATION on non-PvP targets in AscensionWitchHunterAbilities.cpp); the maximum of the clause is 10 x 15 = 150%. The class script casts 706241 on the caster for every Witchbane shot 704342 of a channel while 706240 is known (AscensionWitchHunterAbilities.cpp, OnSpellCast) and no longer removes it at a channel start or end (fix 7917649eec, mentor D-148, D-152), so the stacks carry across back-to-back casts and drop 4000 ms after the last shot on PvE targets. Witchbane 574320 channels 3000 ms with a 750 ms period and an extra initial period (five shots per cast). Three real Witchbane casts at the dummy (two setup casts, then the timed one, each 3300 ms apart so a shot is never more than 4000 ms old when the next cast begins) make 15 shots, more than the cap: the stack count of 706241 on the caster is read 3300 ms after the third cast began, 300 ms after its last shot, and must be 10 (the cap, not 15), then expire within 5000 ms. Control (before, 706240 not learned): the same three casts leave no 706241 (0). Witchbane's Rage (cast_power 1000 for the timed cast, the flat cost for each setup cast) is a precondition fixture."
     },
     {
       "spell": 706240,
@@ -22905,7 +22885,7 @@
       "shots_per_cast": 5,
       "casts": 3,
       "sequences": 4,
-      "reset_ms": 2500,
+      "reset_ms": 5000,
       "dummy_distance": 17.5,
       "cast_power": 400,
       "caster_auras": [
@@ -22918,7 +22898,7 @@
       "learn": [
         574320
       ],
-      "observe_source": "Arbalest Mastery 706240 (server DBC set, Description[enUS]): 'Each subsequent shot of a Witchbane cast deals $706241s1% more damage, up to a maximum of ${$706241u*$706241m1}%.' 706241: EffectBasePoints[0] 14 + 1 = 15 ($706241s1, 0.15 per stack), StackAmount 10 ($706241u), DurationIndex 509 (1200 ms), Effect[0] aura 271 SPELL_AURA_MOD_DAMAGE_FROM_CASTER. The class script casts 706241 on the caster for every Witchbane shot 704342 of a channel while 706240 is known (AscensionWitchHunterAbilities.cpp, OnSpellCast), so shot n (from 0) of a chain carries min(n, 10) stacks: expected amount = first shot x (1 + 0.15 x min(n, 10)), 2.5 from the 11th shot on (the maximum, +150%). Witchbane 574320: Effect[0] aura 227 EffectAmplitude 750 ms, DurationIndex 27 (3000 ms), SPELL_ATTR5_EXTRA_INITIAL_PERIOD (AttributesEx5 512): 5 shots at 0, 750 ... 3000 ms. 704342: Speed 45 (389 ms travel at 17.5 yd), DmgClass 3, Effect[0] 2 SCHOOL_DAMAGE, DieSides 1 (no roll). Three casts 3750 ms apart put the 15 shots of a sequence on one 750 ms grid (each gap under the 1200 ms stack duration); four treatment sequences and one control (706240 not learned), 2500 ms apart so the stacks drop. The 706241 stacks on the caster are read after the last shot of each sequence (764 ms after it fired, inside the 1200 ms duration): 0 in the control, 10 in every treatment sequence. The _max label measures the plateau bonus (shot / first shot - 1, stated 10 x 15% = 1.5); the ratio itself is 2.5. Fixtures (preconditions, not the claim's subject): The End Is Near 680486 on the caster (Effect[0] aura 72 SPELL_AURA_MOD_POWER_COST_SCHOOL_PCT, EffectBasePoints -101, MiscValue 127: every cast free) and beeg spellpen 823764 (Effect[0] aura 123 SPELL_AURA_MOD_TARGET_RESISTANCE -10000 MiscValue 126, Effect[1] aura 108 +100 MiscValue 3); Blessed Resilience 33143 set on the dummy before every cast: its only effect is Effect[0] aura 197 SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE, EffectBasePoints -1001 (-1000 crit chance against its bearer), target 1 (the bearer), DurationIndex 32 (6000 ms), Dispel 1; Effect[1] and Effect[2] are empty, so it adds or removes nothing besides crits taken (Unit::SpellTakenCritChance adds it for a non-positive spell; OnSpellCritChance in the class script overrides only Quickdraw with Deal with the Devil and Shadow Rage). The reads take only non-critical, unblocked shots, so the fixture lowers exclusions and never decides an amount. Misses, dodges and parries are removed by the class file ratings (ranged hit, melee hit and expertise 10000). Residual (D-197, D-198): the only exclusion left is a block (Unit::GetUnitBlockChance gives a creature 5%, upper bound); a stack count goes uncovered only if its shot is excluded in all four sequences, 0.05^4 = 6.25e-6, over 11 counts about 6.9e-5 per run and 1.4e-4 per pair (unmeasured, never ok). Deterministic amounts: false pass at the control (flat) or the neighbouring 10% per stack is refused by the rounding band (1 + the multiplier points, holding a rounded or floored amount) while the first shot exceeds 86 points, which the judge checks."
+      "observe_source": "Arbalest Mastery 706240 (server DBC set, Description[enUS]): 'Each subsequent shot of a Witchbane cast deals $706241s1% more damage, up to a maximum of ${$706241u*$706241m1}%.' 706241: EffectBasePoints[0] 14 + 1 = 15 ($706241s1, 0.15 per stack), StackAmount 10 ($706241u), DurationIndex 509 (1200 ms in DBC, overridden to 4000 ms on non-PvP targets via SPELLVALUE_AURA_DURATION in AscensionWitchHunterAbilities.cpp), Effect[0] aura 271 SPELL_AURA_MOD_DAMAGE_FROM_CASTER. The class script casts 706241 on the caster for every Witchbane shot 704342 of a channel while 706240 is known (AscensionWitchHunterAbilities.cpp, OnSpellCast), so shot n (from 0) of a chain carries min(n, 10) stacks: expected amount = first shot x (1 + 0.15 x min(n, 10)), 2.5 from the 11th shot on (the maximum, +150%). Witchbane 574320: Effect[0] aura 227 EffectAmplitude 750 ms, DurationIndex 27 (3000 ms), SPELL_ATTR5_EXTRA_INITIAL_PERIOD (AttributesEx5 512): 5 shots at 0, 750 ... 3000 ms. 704342: Speed 45 (389 ms travel at 17.5 yd), DmgClass 3, Effect[0] 2 SCHOOL_DAMAGE, DieSides 1 (no roll). Three casts 3750 ms apart put the 15 shots of a sequence on one 750 ms grid (each gap under the 4000 ms PvE stack duration); four treatment sequences and one control (706240 not learned), 5000 ms apart so the 4000 ms PvE stacks drop. The 706241 stacks on the caster are read after the last shot of each sequence (764 ms after it fired, inside the 4000 ms PvE duration): 0 in the control, 10 in every treatment sequence. The _max label measures the plateau bonus (shot / first shot - 1, stated 10 x 15% = 1.5); the ratio itself is 2.5. Fixtures (preconditions, not the claim's subject): The End Is Near 680486 on the caster (Effect[0] aura 72 SPELL_AURA_MOD_POWER_COST_SCHOOL_PCT, EffectBasePoints -101, MiscValue 127: every cast free) and beeg spellpen 823764 (Effect[0] aura 123 SPELL_AURA_MOD_TARGET_RESISTANCE -10000 MiscValue 126, Effect[1] aura 108 +100 MiscValue 3); Blessed Resilience 33143 set on the dummy before every cast: its only effect is Effect[0] aura 197 SPELL_AURA_MOD_ATTACKER_SPELL_AND_WEAPON_CRIT_CHANCE, EffectBasePoints -1001 (-1000 crit chance against its bearer), target 1 (the bearer), DurationIndex 32 (6000 ms), Dispel 1; Effect[1] and Effect[2] are empty, so it adds or removes nothing besides crits taken (Unit::SpellTakenCritChance adds it for a non-positive spell; OnSpellCritChance in the class script overrides only Quickdraw with Deal with the Devil and Shadow Rage). The reads take only non-critical, unblocked shots, so the fixture lowers exclusions and never decides an amount. Misses, dodges and parries are removed by the class file ratings (ranged hit, melee hit and expertise 10000). Residual (D-197, D-198): the only exclusion left is a block (Unit::GetUnitBlockChance gives a creature 5%, upper bound); a stack count goes uncovered only if its shot is excluded in all four sequences, 0.05^4 = 6.25e-6, over 11 counts about 6.9e-5 per run and 1.4e-4 per pair (unmeasured, never ok). Deterministic amounts: false pass at the control (flat) or the neighbouring 10% per stack is refused by the rounding band (1 + the multiplier points, holding a rounded or floored amount) while the first shot exceeds 86 points, which the judge checks."
     },
     {
       "spell": 706260,

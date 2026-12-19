@@ -1,7 +1,9 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
 #include "AscensionBattlegroundCombat.h"
+#include "AscensionClientSpellPatches.h"
 #include "AscensionPyromancer.h"
 #include "AscensionPyromancerData.h"
+#include "DBCStores.h"
 #include "MotionMaster.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
@@ -92,8 +94,22 @@ class pyromancer_spells : public AllSpellScript
     void OnSpellCheckCast(Spell* spell, bool, SpellCastResult& result) override
     {
         Unit* caster = spell->GetCaster();
-        if (result != SPELL_CAST_OK || !caster || !caster->IsPlayer() || !caster->GetMap()->IsBattleground() ||
-            !spell->m_targets.HasDst() || !Named(spell->GetSpellInfo(), 806611))
+        if (result != SPELL_CAST_OK || !caster || !caster->IsPlayer())
+            return;
+        if (Player* player = Owner(caster); player == caster)
+        {
+            uint32 const id = spell->GetSpellInfo()->Id;
+            bool const flying = State(player).deathFromAboveFlight;
+            if (id == DeathFromAboveSoar && !flying)
+                result = SPELL_FAILED_DONT_REPORT;
+            else if (flying && !spell->IsTriggered())
+                result = SPELL_FAILED_CANT_DO_THAT_RIGHT_NOW;
+            else if (id == DeathFromAbove && caster->HasUnitState(UNIT_STATE_ROOT))
+                result = SPELL_FAILED_ROOTED;
+            if (result != SPELL_CAST_OK)
+                return;
+        }
+        if (!caster->GetMap()->IsBattleground() || !spell->m_targets.HasDst() || !Named(spell->GetSpellInfo(), 806611))
             return;
         if (spell->m_targets.GetDstPos()->GetPositionZ() - caster->GetPositionZ() > DragonLeapMaxClimb)
             result = SPELL_FAILED_NOPATH;
@@ -119,7 +135,7 @@ class pyromancer_spells : public AllSpellScript
         Snapshot(player, spell);
         if (info->Id == 802119)
             State(player).invoking = true;
-        if (info->Id == 503864 && State(player).aspectRemaining)
+        if ((info->Id == 503864 || info->Id == 504751) && State(player).aspectRemaining)
         {
             spell->SetScriptValue(504750, State(player).aspectRemaining);
             State(player).aspectRemaining = 0;
@@ -155,6 +171,8 @@ class pyromancer_spells : public AllSpellScript
                 aura->SetScriptValue(id, spell->GetScriptValue(id));
         if (id == 800103 && player->HasAura(706894))
             Cast(player, player, 706895);
+        if (id == DeathFromAbove && caster == player)
+            StartDeathFromAbove(player, info);
         if (spell->IsTriggered())
             return;
         if (Named(info, 800790))
@@ -238,7 +256,7 @@ class pyromancer_spells : public AllSpellScript
         if (!player || !target || miss != SPELL_MISS_NONE || info->SpellFamilyName != 30)
             return;
         uint32 id = info->Id;
-        if (id == 503864)
+        if (id == 503864 || id == 504751)
         {
             if (damage)
             {
@@ -250,7 +268,7 @@ class pyromancer_spells : public AllSpellScript
                     Cast(player, player, 520927);
                 if (uint64 const remaining = spell->GetScriptValue(504750);
                     remaining && target->IsAlive() && Chance(player, 504750))
-                    AspectChain(player, target, damage, uint32(remaining - 1));
+                    AspectChain(player, target, id, damage, uint32(remaining - 1));
                 State(player).event = old;
             }
             return;
@@ -289,15 +307,15 @@ class pyromancer_spells : public AllSpellScript
                 Cast(player, target, 301212);
             }
             if (Any(info, {802174, 801915}))
-                Aspect(player, target, damage, spell->GetScriptValue(802168) != 0);
+                Aspect(player, target, Named(info, 801915) ? 504751 : 503864, damage,
+                       spell->GetScriptValue(802168) != 0);
             if (Named(info, 802174) && Chance(player, 520770))
                 Cast(player, player, 520927);
             if (Any(info, {800792, 801915}) && critical && player->HasAura(560525) && player->HasAura(704823) &&
                 !spell->GetScriptValue(560525))
             {
                 spell->SetScriptValue(560525, 1);
-                Spread(player, target, {800791, 805500, 680962, 706874, 520826}, 1,
-                       sSpellMgr->GetSpellInfo(573277)->Effects[0].CalcRadius(player));
+                SpreadFieryPassion(player, target);
             }
             if (Any(info, {800790, 800792, 801915}) && player->HasAura(807146))
                 if (Aura* fumes = target->GetAura(807224, player->GetGUID()))
@@ -380,6 +398,24 @@ class pyromancer_dragon_leap_arc : public GlobalScript
             info->Effects[EFFECT_1].MiscValue = rankTwo->Effects[EFFECT_1].MiscValue;
             info->Effects[EFFECT_1].MiscValueB = rankTwo->Effects[EFFECT_1].MiscValueB;
         }
+    }
+};
+
+class pyromancer_conjure_campfire_duration : public GlobalScript
+{
+  public:
+    pyromancer_conjure_campfire_duration()
+        : GlobalScript("pyromancer_conjure_campfire_duration", {GLOBALHOOK_ON_LOAD_SPELL_CUSTOM_ATTR})
+    {
+    }
+    void OnLoadSpellCustomAttr(SpellInfo* info) override
+    {
+        if (!info || info->Id != ConjureCampfire)
+            return;
+        info->DurationEntry = sSpellDurationStore.LookupEntry(ConjureCampfireDurationEntry);
+        info->RecoveryTime = ConjureCampfireCooldownMs;
+        info->_requireCooldownInfo = true;
+        Ascension::ClientSpellPatches::Instance().Register(info->Id);
     }
 };
 
@@ -509,12 +545,12 @@ class spell_ascension_pyromancer_ability : public SpellScript
                 if (aura->GetCasterGUID() == player->GetGUID() && auraInfo->SpellFamilyName == 30 &&
                     auraInfo->HasAura(SPELL_AURA_PERIODIC_DAMAGE))
                 {
-                    uint64 remaining = Remaining(aura);
-                    if (remaining && (auraInfo->AscensionInheritsResolvedAmount ||
+                    uint64 full = FullDamage(aura);
+                    if (full && (auraInfo->AscensionInheritsResolvedAmount ||
                         (auraInfo->AscensionBattlegroundCatchUpSkip & BG_CATCH_UP_SKIP_DAMAGE) != 0))
-                        remaining = uint64(std::max<long long>(0, std::llround(double(remaining) *
+                        full = uint64(std::max<long long>(0, std::llround(double(full) *
                             double(AscensionBattlegroundCombat::UnscaledFactor(player, target, pyroclasm, false)))));
-                    total += remaining;
+                    total += full;
                     consumed.push_back(aura->GetId());
                 }
             }
@@ -561,6 +597,7 @@ void AddSC_AscensionPyromancerAbilities()
 {
     new pyromancer_spells();
     new pyromancer_dragon_leap_arc();
+    new pyromancer_conjure_campfire_duration();
     RegisterSpellScript(spell_ascension_pyromancer_resource);
     RegisterSpellScript(spell_ascension_pyromancer_ability);
     RegisterSpellScript(spell_ascension_pyromancer_pillar_of_flame);

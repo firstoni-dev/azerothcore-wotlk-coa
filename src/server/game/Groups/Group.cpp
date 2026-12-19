@@ -45,6 +45,8 @@
 #include "ArenaTeam.h"
 #include "ArenaTeamMgr.h"
 
+#include <algorithm>
+
 Roll::Roll(ObjectGuid _guid, LootItem const& li) : itemGUID(_guid), itemid(li.itemid),
     itemRandomPropId(li.randomPropertyId), itemRandomSuffix(li.randomSuffix), itemCount(li.count),
     totalPlayersRolling(0), totalNeed(0), totalGreed(0), totalPass(0), itemSlot(0),
@@ -1570,6 +1572,11 @@ bool Group::CountRollVote(ObjectGuid playerGUID, ObjectGuid Guid, uint8 Choice)
     return false;
 }
 
+bool Group::HasPendingRollFor(Loot const* loot) const
+{
+    return std::ranges::any_of(RollId, [loot](Roll* roll) { return roll->getLoot() == loot; });
+}
+
 //called when roll timer expires
 void Group::EndRoll(Loot* pLoot)
 {
@@ -1831,6 +1838,21 @@ void Group::CountTheRoll(Rolls::iterator rollI)
         LootItem* item = &(roll->itemSlot >= roll->getLoot()->items.size() ? roll->getLoot()->quest_items[roll->itemSlot - roll->getLoot()->items.size()] : roll->getLoot()->items[roll->itemSlot]);
         if (item)
             item->is_blocked = false;
+    }
+
+    // Release an exhausted corpse nobody is looting, as DoLootRelease would; voters may have left its map
+    if (Loot* loot = roll->getLoot(); loot && loot->isLooted() && !loot->HasLooters() &&
+        roll->sourceGuid.IsCreatureOrVehicle())
+    {
+        Map* sourceMap = sMapMgr->FindMap(roll->sourceMapId, roll->sourceInstanceId);
+        Creature* creature = sourceMap ? sourceMap->GetCreature(roll->sourceGuid) : nullptr;
+        if (creature && &creature->loot == loot && !creature->IsAlive() &&
+            creature->HasDynamicFlag(UNIT_DYNFLAG_LOOTABLE))
+        {
+            creature->AllLootRemovedFromCorpse();
+            creature->RemoveDynamicFlag(UNIT_DYNFLAG_LOOTABLE);
+            loot->clear();
+        }
     }
 
     if (Loot* loot = roll->getLoot(); loot && loot->isLooted() && loot->sourceGameObject)

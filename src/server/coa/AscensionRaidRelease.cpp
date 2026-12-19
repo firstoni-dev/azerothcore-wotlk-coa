@@ -1,6 +1,7 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
 
 #include "AscensionRaidReleasePolicy.h"
+#include "AscensionWorldBossMap.h"
 #include "Chat.h"
 #include "ChatCommand.h"
 #include "CommandScript.h"
@@ -8,8 +9,10 @@
 #include "DBCStores.h"
 #include "DBCStructure.h"
 #include "GlobalScript.h"
+#include "Group.h"
 #include "Language.h"
 #include "LFGMgr.h"
+#include "LootMgr.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "PlayerScript.h"
@@ -102,7 +105,13 @@ public:
         bool) override
     {
         bool released = RaidRelease::IsRaidReleased(entry->MapID, g_raidReleaseStage);
-        if (released && !entry->IsRaid())
+        if (released && CoAIsWorldBossMap(entry->MapID))
+        {
+            Group const* group = player->GetGroup();
+            released = player->GetRaidDifficulty() == RAID_DIFFICULTY_10MAN_NORMAL &&
+                (!group || group->GetRaidDifficulty() == RAID_DIFFICULTY_10MAN_NORMAL);
+        }
+        else if (released && !entry->IsRaid())
         {
             Difficulty difficulty = player->GetDifficulty(false);
             GetDownscaledMapDifficultyData(entry->MapID, difficulty);
@@ -131,6 +140,18 @@ public:
         MapEntry const* map = sMapStore.LookupEntry(dungeon->map);
         if (map && !map->IsRaid() && !RaidRelease::IsDungeonDifficultyReleased(dungeon->difficulty, g_raidReleaseStage))
             lockData = lfg::LFG_LOCKSTATUS_NOT_IN_SEASON;
+    }
+};
+
+class ascension_world_boss_chest_loot : public GlobalScript
+{
+public:
+    ascension_world_boss_chest_loot()
+        : GlobalScript("ascension_world_boss_chest_loot", { GLOBALHOOK_ON_ITEM_ROLL }) { }
+
+    bool OnItemRoll(Player const*, LootStoreItem const* item, float&, Loot&, LootStore const&) override
+    {
+        return RaidRelease::IsLootReferenceReleased(item->reference, g_raidReleaseStage);
     }
 };
 
@@ -197,5 +218,6 @@ void AddSC_AscensionRaidRelease()
     new ascension_raid_release_config();
     new ascension_raid_release_player();
     new ascension_dungeon_finder_release_locks();
+    new ascension_world_boss_chest_loot();
     new ascension_raid_release_commands();
 }

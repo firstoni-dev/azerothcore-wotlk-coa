@@ -1,5 +1,7 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
 #include "AscensionPooledVitality.h"
+#include "AscensionSmartHeal.h"
+#include "Containers.h"
 #include "ObjectAccessor.h"
 #include "Player.h"
 #include "Random.h"
@@ -17,6 +19,7 @@
 #include <limits>
 #include <list>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace
@@ -43,7 +46,7 @@ enum BloodmageSecondarySpells : uint32
     SPELL_NIGHT_HUNTER = 704659,
     SPELL_BLOOD_FEAST_RESTORE = 706608,
     SPELL_ROTCLAW = 804197,
-    SPELL_ROTCLAW_ENERGIZE = 805352,
+    SPELL_ROTCLAW_ENERGIZE = 522124,
     SPELL_LUNGE = 500126,
     SPELL_LUNGE_ENERGIZE = 804864,
     SPELL_BLOOD_THIRST = 706613,
@@ -435,8 +438,6 @@ public:
             Aura const* thirst = player->GetAura(SPELL_BLOOD_THIRST);
             bool extendTransgression = player->HasAura(SPELL_TORTURE) && thirst &&
                 thirst->GetStackAmount() >= TORTURE_MINIMUM_THIRST_STACKS;
-            if (damage)
-                Unit::DealHeal(player, player, damage);
             player->RemoveAurasDueToSpell(SPELL_BLOOD_THIRST);
             player->RemoveAurasDueToSpell(SPELL_INSATIABLE);
             player->RemoveAurasDueToSpell(SPELL_INSATIABLE_STACK);
@@ -457,18 +458,22 @@ public:
             if (conditions & 4)
                 CopyDamage(player, target, SPELL_REAVE_BACK, damage);
         }
-        if (RankOf(id, SPELL_VAMPIRIC_FANG))
+        if ((IsVampiricFang(id) || RankOf(id, SPELL_VAMPIRIC_FANG)) &&
+            !spell->GetScriptValue(SPELL_VAMPIRIC_FANG_HEAL))
+        {
+            spell->SetScriptValue(SPELL_VAMPIRIC_FANG_HEAL, 1);
+            uint64 heal = uint64(damage);
             if (SpellInfo const* share = sSpellMgr->GetSpellInfo(SPELL_VAMPIRIC_FANG_SHARE))
             {
                 SpellEffectInfo const& effect = share->Effects[EFFECT_0];
                 int32 authored = effect.BasePoints + (effect.DieSides ? 1 : 0);
                 if (int32 increase = effect.CalcValue(player) - authored; increase > 0)
-                {
-                    uint64 heal = uint64(damage) * uint64(increase) / 100;
-                    CopyDamage(player, player, SPELL_VAMPIRIC_FANG_HEAL,
-                        uint32(std::min<uint64>(heal, std::numeric_limits<uint32>::max())));
-                }
+                    heal += uint64(damage) * uint64(increase) / 100;
             }
+            uint32 const maxInt = uint32(std::nextafter(float(std::numeric_limits<int32>::max()), 0.0f));
+            int32 const bp = int32(std::min<uint64>(heal, maxInt));
+            player->CastCustomSpell(SPELL_VAMPIRIC_FANG_HEAL, SPELLVALUE_BASE_POINT0, bp, player, true);
+        }
     }
 };
 
@@ -935,16 +940,20 @@ public:
 };
 
 constexpr uint32 FemaleWorgenDisplay = 142818;
+constexpr uint8 FemaleWorgenHiddenSlots[] = {EQUIPMENT_SLOT_HEAD, EQUIPMENT_SLOT_WAIST};
 
 bool ShowsFemaleWorgen(Player const* player)
 {
     return player->GetDisplayId() == FemaleWorgenDisplay;
 }
 
-void HideFemaleWorgenHelm(Player* player)
+void HideFemaleWorgenSlots(Player* player)
 {
-    player->SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + EQUIPMENT_SLOT_HEAD * 2, 0);
-    player->SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + EQUIPMENT_SLOT_HEAD * 2, 0);
+    for (uint8 slot : FemaleWorgenHiddenSlots)
+    {
+        player->SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENTRYID + slot * 2, 0);
+        player->SetUInt32Value(PLAYER_VISIBLE_ITEM_1_ENCHANTMENT + slot * 2, 0);
+    }
 }
 
 class aura_ascension_bloodmage_female_worgen : public AuraScript
@@ -962,15 +971,16 @@ class aura_ascension_bloodmage_female_worgen : public AuraScript
         if (!player || !IsNativelyFemale(player) || player->getTransForm() != GetId())
             return;
         player->SetDisplayId(FemaleWorgenDisplay);
-        HideFemaleWorgenHelm(player);
+        HideFemaleWorgenSlots(player);
     }
 
     void Remove(AuraEffect const*, AuraEffectHandleModes)
     {
         Player* player = GetTarget()->ToPlayer();
         if (player && IsNativelyFemale(player) && !ShowsFemaleWorgen(player))
-            player->SetVisibleItemSlot(EQUIPMENT_SLOT_HEAD,
-                player->GetItemByPos(INVENTORY_SLOT_BAG_0, EQUIPMENT_SLOT_HEAD));
+            for (uint8 slot : FemaleWorgenHiddenSlots)
+                player->SetVisibleItemSlot(slot,
+                    player->GetItemByPos(INVENTORY_SLOT_BAG_0, slot));
     }
 
     void Register() override
@@ -990,9 +1000,78 @@ public:
 
     void OnPlayerAfterSetVisibleItemSlot(Player* player, uint8 slot, Item*) override
     {
-        if (player && slot == EQUIPMENT_SLOT_HEAD && ShowsFemaleWorgen(player))
-            HideFemaleWorgenHelm(player);
+        if (player && (slot == EQUIPMENT_SLOT_HEAD || slot == EQUIPMENT_SLOT_WAIST) && ShowsFemaleWorgen(player))
+            HideFemaleWorgenSlots(player);
     }
+};
+
+class spell_ascension_bloodmage_dark_liturgy : public SpellScript
+{
+    PrepareSpellScript(spell_ascension_bloodmage_dark_liturgy);
+
+    void PrioritizePlayers(std::list<WorldObject*>& targets)
+    {
+        if (targets.empty())
+            return;
+
+        if (_hasSelection)
+        {
+            targets.remove_if([this](WorldObject* obj)
+            {
+                return !obj || !_selectedGuids.contains(obj->GetGUID());
+            });
+            return;
+        }
+
+        uint32 maxTargets = GetSpellValue()->MaxAffectedTargets;
+        if (!maxTargets)
+            return;
+
+        if (Unit* caster = GetCaster())
+        {
+            int32 limit = int32(maxTargets) +
+                caster->GetTotalAuraModifierByAffectMask(SPELL_AURA_MOD_MAX_AFFECTED_TARGETS, GetSpellInfo());
+            if (limit <= 0)
+            {
+                _hasSelection = true;
+                targets.clear();
+                return;
+            }
+            maxTargets = uint32(limit);
+            if (Player* modOwner = caster->GetSpellModOwner())
+                modOwner->ApplySpellMod(GetSpellInfo()->Id, SPELLMOD_MAX_TARGETS, maxTargets, GetSpell());
+        }
+        if (!maxTargets)
+        {
+            _hasSelection = true;
+            targets.clear();
+            return;
+        }
+
+        _hasSelection = true;
+        if (targets.size() <= maxTargets)
+        {
+            for (WorldObject* obj : targets)
+                if (obj)
+                    _selectedGuids.insert(obj->GetGUID());
+            return;
+        }
+
+        AscensionSmartHeal::SelectTargets(targets, maxTargets, AscensionSmartHeal::TieBreak::Random,
+            GetExplTargetUnit());
+        for (WorldObject* obj : targets)
+            if (obj)
+                _selectedGuids.insert(obj->GetGUID());
+    }
+
+    void Register() override
+    {
+        OnObjectAreaTargetSelect += SpellObjectAreaTargetSelectFn(
+            spell_ascension_bloodmage_dark_liturgy::PrioritizePlayers, EFFECT_ALL, TARGET_UNIT_DEST_AREA_ALLY);
+    }
+
+    bool _hasSelection = false;
+    std::unordered_set<ObjectGuid> _selectedGuids;
 };
 
 class aura_ascension_bloodmage_shadow_colony : public AuraScript
@@ -1050,6 +1129,7 @@ void AddSC_AscensionBloodmageSecondary()
 {
     RegisterSpellScript(aura_ascension_bloodmage_shadow_colony);
     RegisterSpellScript(aura_ascension_bloodmage_female_worgen);
+    RegisterSpellScript(spell_ascension_bloodmage_dark_liturgy);
     new bloodmage_female_worgen_helm();
     RegisterSpellScript(spell_ascension_bloodmage_bloodfang_bite);
     RegisterSpellScript(aura_ascension_bloodmage_bite_wound);

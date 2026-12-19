@@ -18,7 +18,10 @@
 #include "Spell.h"
 #include "ArenaSpectator.h"
 #include "AscensionBattlegroundCombat.h"
+#include "AscensionDisplayPatch.h"
+#include "AscensionGlobalCooldown.h"
 #include "AscensionPooledVitality.h"
+#include "AscensionSmartHeal.h"
 #include "BattlefieldMgr.h"
 #include "Battleground.h"
 #include "BossControlTargeting.h"
@@ -1329,10 +1332,16 @@ void Spell::SelectImplicitConeTargets(SpellEffIndex effIndex, SpellImplicitTarge
             // Other special target selection goes here
             if (uint32 maxTargets = m_spellValue->MaxAffectedTargets)
             {
-                maxTargets += m_caster->GetTotalAuraModifierByAffectMask(SPELL_AURA_MOD_MAX_AFFECTED_TARGETS, m_spellInfo);
+                int32 adjusted = int32(maxTargets) +
+                    m_caster->GetTotalAuraModifierByAffectMask(SPELL_AURA_MOD_MAX_AFFECTED_TARGETS, m_spellInfo);
+                maxTargets = adjusted > 0 ? uint32(adjusted) : 0u;
                 if (Player* modOwner = m_caster->GetSpellModOwner())
                     modOwner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_MAX_TARGETS, maxTargets, this);
-                Acore::Containers::RandomResize(targets, maxTargets);
+                if (AscensionSmartHeal::IsPlayerOwnedCaster(m_caster) &&
+                    AscensionSmartHeal::IsSmartHealSpell(m_spellInfo, effMask, targetType))
+                    AscensionSmartHeal::SelectTargets(targets, maxTargets);
+                else
+                    Acore::Containers::RandomResize(targets, maxTargets);
             }
 
             for (std::list<WorldObject*>::iterator itr = targets.begin(); itr != targets.end(); ++itr)
@@ -1444,7 +1453,9 @@ void Spell::SelectImplicitAreaTargets(SpellEffIndex effIndex, SpellImplicitTarge
         // Other special target selection goes here
         if (uint32 maxTargets = m_spellValue->MaxAffectedTargets)
         {
-            maxTargets += m_caster->GetTotalAuraModifierByAffectMask(SPELL_AURA_MOD_MAX_AFFECTED_TARGETS, m_spellInfo);
+            int32 adjusted = int32(maxTargets) +
+                m_caster->GetTotalAuraModifierByAffectMask(SPELL_AURA_MOD_MAX_AFFECTED_TARGETS, m_spellInfo);
+            maxTargets = adjusted > 0 ? uint32(adjusted) : 0u;
             if (Player* modOwner = m_caster->GetSpellModOwner())
                 modOwner->ApplySpellMod(m_spellInfo->Id, SPELLMOD_MAX_TARGETS, maxTargets, this);
             if (Unit* explicitTarget = DeadExplicitCorpseEffectTarget(m_spellInfo, m_targets, effIndex))
@@ -1452,7 +1463,11 @@ void Spell::SelectImplicitAreaTargets(SpellEffIndex effIndex, SpellImplicitTarge
                 targets.remove(explicitTarget);
                 maxTargets = maxTargets ? maxTargets - 1 : 0;
             }
-            Acore::Containers::RandomResize(targets, maxTargets);
+            if (AscensionSmartHeal::IsPlayerOwnedCaster(m_caster) &&
+                AscensionSmartHeal::IsSmartHealSpell(m_spellInfo, effMask, targetType))
+                AscensionSmartHeal::SelectTargets(targets, maxTargets);
+            else
+                Acore::Containers::RandomResize(targets, maxTargets);
         }
 
         for (std::list<WorldObject*>::iterator itr = targets.begin(); itr != targets.end(); ++itr)
@@ -2302,16 +2317,39 @@ void Spell::SearchChainTargets(std::list<WorldObject*>& targets, uint32 chainTar
         // get unit with highest hp deficit in dist
         if (isChainHeal)
         {
-            uint32 maxHPDeficit = 0;
-            for (std::list<WorldObject*>::iterator itr = tempTargets.begin(); itr != tempTargets.end(); ++itr)
+            if (AscensionSmartHeal::IsPlayerOwnedCaster(m_caster))
             {
-                if (Unit* unit = (*itr)->ToUnit())
+                Unit* bestUnit = nullptr;
+                for (std::list<WorldObject*>::iterator itr = tempTargets.begin(); itr != tempTargets.end(); ++itr)
                 {
-                    uint32 deficit = unit->GetMaxHealth() - unit->GetHealth();
-                    if (deficit > maxHPDeficit && chainSource->IsWithinDist(unit, jumpRadius) && chainSource->IsWithinLOSInMap(unit, VMAP::ModelIgnoreFlags::M2))
+                    if (Unit* unit = (*itr)->ToUnit())
                     {
-                        foundItr = itr;
-                        maxHPDeficit = deficit;
+                        if (unit->GetHealth() < unit->GetMaxHealth() &&
+                            chainSource->IsWithinDist(unit, jumpRadius) &&
+                            chainSource->IsWithinLOSInMap(unit, VMAP::ModelIgnoreFlags::M2) &&
+                            (!bestUnit || AscensionSmartHeal::IsBetterChainHealTarget(unit, bestUnit)))
+                        {
+                            foundItr = itr;
+                            bestUnit = unit;
+                        }
+                    }
+                }
+            }
+            else
+            {
+                uint32 maxHPDeficit = 0;
+                for (std::list<WorldObject*>::iterator itr = tempTargets.begin(); itr != tempTargets.end(); ++itr)
+                {
+                    if (Unit* unit = (*itr)->ToUnit())
+                    {
+                        uint32 deficit = unit->GetMaxHealth() - unit->GetHealth();
+                        if (deficit > maxHPDeficit &&
+                            chainSource->IsWithinDist(unit, jumpRadius) &&
+                            chainSource->IsWithinLOSInMap(unit, VMAP::ModelIgnoreFlags::M2))
+                        {
+                            foundItr = itr;
+                            maxHPDeficit = deficit;
+                        }
                     }
                 }
             }
@@ -2969,29 +3007,6 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
 
             Unit::DealDamageMods(damageInfo.target, damageInfo.damage, &damageInfo.absorb);
 
-            // xinef: health leech handling
-            if (m_spellInfo->HasEffect(SPELL_EFFECT_HEALTH_LEECH))
-            {
-                uint8 effIndex = EFFECT_0;
-                for (; effIndex < MAX_SPELL_EFFECTS; ++effIndex)
-                    if (m_spellInfo->Effects[effIndex].Effect == SPELL_EFFECT_HEALTH_LEECH)
-                        break;
-
-                float healMultiplier = m_spellInfo->Effects[effIndex].CalcValueMultiplier(m_originalCaster, this);
-
-                // get max possible damage, don't count overkill for heal
-                uint32 healthGain = uint32(-unitTarget->GetHealthGain(-int32(damageInfo.damage)) * healMultiplier);
-
-                if (m_caster->IsAlive())
-                {
-                    healthGain = m_caster->SpellHealingBonusDone(m_caster, m_spellInfo, healthGain, HEAL, effIndex);
-                    healthGain = m_caster->SpellHealingBonusTaken(m_caster, m_spellInfo, healthGain, HEAL);
-
-                    HealInfo healInfo(m_caster, m_caster, healthGain, m_spellInfo, m_spellInfo->GetSchoolMask());
-                    m_caster->HealBySpell(healInfo);
-                }
-            }
-
             // Send log damage message to client
             caster->SendSpellNonMeleeDamageLog(&damageInfo);
             // Xinef: send info to target about reflect
@@ -3004,10 +3019,36 @@ void Spell::DoAllEffectOnTarget(TargetInfo* target)
             // damage result for other scripts, and do not infer damage from
             // later health deltas that can include triggered heals or damage.
             uint32 const healthBeforeDamage = unitTarget->GetHealth();
+            uint32 const preDamageLeechCap = uint32(-unitTarget->GetHealthGain(-int32(damageInfo.damage)));
             std::optional<uint32> damageForHealthLeech;
             caster->DealSpellDamage(&damageInfo, true, this, &scriptDamageResult, &damageForHealthLeech);
             m_scriptHealthLeechDamage = damageForHealthLeech.value_or(
                 std::min(scriptDamageResult, healthBeforeDamage));
+
+            // xinef: health leech handling
+            if (m_spellInfo->HasEffect(SPELL_EFFECT_HEALTH_LEECH))
+            {
+                uint8 effIndex = EFFECT_0;
+                for (; effIndex < MAX_SPELL_EFFECTS; ++effIndex)
+                    if (m_spellInfo->Effects[effIndex].Effect == SPELL_EFFECT_HEALTH_LEECH)
+                        break;
+
+                float healMultiplier = m_spellInfo->Effects[effIndex].CalcValueMultiplier(m_originalCaster, this);
+
+                Creature const* targetCreature = unitTarget->ToCreature();
+                bool const trainingDummy = targetCreature && targetCreature->GetScriptName() == "npc_training_dummy";
+                uint32 const leechDamage = trainingDummy ? preDamageLeechCap : m_scriptHealthLeechDamage;
+                uint32 healthGain = uint32(leechDamage * healMultiplier);
+
+                if (m_caster->IsAlive())
+                {
+                    healthGain = m_caster->SpellHealingBonusDone(m_caster, m_spellInfo, healthGain, HEAL, effIndex);
+                    healthGain = m_caster->SpellHealingBonusTaken(m_caster, m_spellInfo, healthGain, HEAL);
+
+                    HealInfo healInfo(m_caster, m_caster, healthGain, m_spellInfo, m_spellInfo->GetSchoolMask());
+                    m_caster->HealBySpell(healInfo);
+                }
+            }
 
             // do procs after damage, eg healing effects
             // no need to check if target is alive, done in procdamageandspell
@@ -5057,7 +5098,8 @@ void Spell::SendSpellGo()
 
     data << realCasterGUID;
     data << uint8(m_cast_count);                            // pending spell cast?
-    data << uint32(m_spellInfo->Id);                        // spellId
+    data << (m_spellInfo->Id == AscensionDisplayPatch::Wand
+        ? AscensionDisplayPatch::WandReleaseSpell(m_caster->ToPlayer()) : m_spellInfo->Id);
     data << uint32(castFlags);                              // cast flags
     data << uint32(GameTime::GetGameTimeMS().count());                 // timestamp
 
@@ -5939,7 +5981,8 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
     }
 
     // Check global cooldown
-    if (strict && !HasTriggeredCastFlag(TRIGGERED_IGNORE_GCD) && HasGlobalCooldown())
+    if (strict && !HasTriggeredCastFlag(TRIGGERED_IGNORE_GCD) && HasGlobalCooldown() &&
+        !AscensionGlobalCooldown::IsUsableDuringGlobalCooldown(m_spellInfo))
         return SPELL_FAILED_NOT_READY;
 
     // only triggered spells can be processed an ended battleground
@@ -6423,6 +6466,7 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
 
     uint8 approximateAuraEffectMask = 0;
     uint8 nonAuraEffectMask = 0;
+    uint8 visualKitEffectMask = 0;
     for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
     {
         // for effects of spells that have only one target
@@ -6911,6 +6955,9 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
             approximateAuraEffectMask |= 1 << i;
         else if (m_spellInfo->Effects[i].IsEffect())
             nonAuraEffectMask |= 1 << i;
+
+        if (m_spellInfo->Effects[i].Effect == SPELL_EFFECT_ASCENSION_PLAY_SPELL_VISUAL_KIT)
+            visualKitEffectMask |= 1 << i;
     }
 
     for (uint8 i = 0; i < MAX_SPELL_EFFECTS; ++i)
@@ -7092,7 +7139,19 @@ SpellCastResult Spell::CheckCast(bool strict, uint32* /*param1*/, uint32* /*para
         if (!nonAuraEffectMask && (approximateAuraEffectMask & (1 << i)) && !m_spellInfo->IsTargetingArea())
             if (Unit* target = m_targets.GetUnitTarget())
                 if (!target->IsHighestExclusiveAuraEffect(m_spellInfo, AuraType(m_spellInfo->Effects[i].ApplyAuraName),
-                    m_spellInfo->Effects[i].CalcValue(m_caster, &m_spellValue->EffectBasePoints[i]), approximateAuraEffectMask, false))
+                    m_spellInfo->Effects[i].CalcValue(m_caster, &m_spellValue->EffectBasePoints[i]),
+                    m_spellInfo->Effects[i].MiscValue, approximateAuraEffectMask, false, ExclusiveAuraRules::All,
+                    m_originalCasterGUID))
+                    return SPELL_FAILED_AURA_BOUNCED;
+
+        // CoA: a cosmetic visual kit beside the aura does not exempt a strongest-rule buff from that refusal.
+        if (nonAuraEffectMask && !(nonAuraEffectMask & ~visualKitEffectMask) &&
+            (approximateAuraEffectMask & (1 << i)) && !m_spellInfo->IsTargetingArea())
+            if (Unit* target = m_targets.GetUnitTarget())
+                if (!target->IsHighestExclusiveAuraEffect(m_spellInfo, AuraType(m_spellInfo->Effects[i].ApplyAuraName),
+                    m_spellInfo->Effects[i].CalcValue(m_caster, &m_spellValue->EffectBasePoints[i]),
+                    m_spellInfo->Effects[i].MiscValue, approximateAuraEffectMask, false,
+                    ExclusiveAuraRules::StrongestOnly, m_originalCasterGUID))
                     return SPELL_FAILED_AURA_BOUNCED;
     }
 
@@ -7385,6 +7444,7 @@ bool Spell::CanAutoCast(Unit* target)
                     break;
                 case SPELL_GROUP_STACK_RULE_EXCLUSIVE_SAME_EFFECT: // this one has further checks, but i don't think they're necessary for autocast logic
                 case SPELL_GROUP_STACK_RULE_EXCLUSIVE_HIGHEST:
+                case SPELL_GROUP_STACK_RULE_EXCLUSIVE_STRONGEST:
                     if (abs(spellEffectInfo.BasePoints) <= abs((*auraIt)->GetAmount()))
                         return false;
                     break;
@@ -9374,7 +9434,12 @@ void Spell::TriggerGlobalCooldown()
         m_globalCooldownGeneration =
             m_caster->GetCharmInfo()->GetGlobalCooldownMgr().AddGlobalCooldown(m_spellInfo, gcd);
     else if (m_caster->IsPlayer())
-        m_globalCooldownGeneration = m_caster->ToPlayer()->GetGlobalCooldownMgr().AddGlobalCooldown(m_spellInfo, gcd);
+    {
+        GlobalCooldownMgr& globalCooldowns = m_caster->ToPlayer()->GetGlobalCooldownMgr();
+        if (AscensionGlobalCooldown::IsUsableDuringGlobalCooldown(m_spellInfo))
+            gcd = std::max<int32>(gcd, globalCooldowns.GetGlobalCooldown(m_spellInfo));
+        m_globalCooldownGeneration = globalCooldowns.AddGlobalCooldown(m_spellInfo, gcd);
+    }
 }
 
 void Spell::CancelGlobalCooldown()

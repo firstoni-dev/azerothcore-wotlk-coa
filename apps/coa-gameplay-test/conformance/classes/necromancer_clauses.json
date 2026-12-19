@@ -1211,7 +1211,7 @@
       }
     ],
     "kind": "claim",
-    "reason": "C11 (claim \"to all enemies in front of it\"): counted pair 20261113-223959 / -224044 (worldserver 63241579861b built at 16a6f93785, server tree fa3c2908c8, 2 runs, 69 scenarios, 24 verdicts per run all ok, no flip, control arm in each entry): 500989 cone behaviour_fixed_count, a Colossus 50115 commanded at the primary four times strikes both additional dummies 1.33 and 2.67 yd beyond it with Bone Smash 505229 (104 degree cone, 8 yd), never the dummy 9 yd beyond the primary nor the one 4 yd behind the caster (about 5 yd behind the Colossus), both runs. Cycle 10 integration (mentor 22:02, split rule): the claim stated both the damage and the cone, so it is split: 'dealing Weapon Damage plus ${$505229m2+$505229ppl2}' counts on the weapon_plus ratio; 'to all enemies in front of it' is not final, route: a second dummy in front plus one behind (one dummy in front is hit today). Claim \"dealing Weapon Damage plus\": cycle 9 route (design review/c9-73-design.md, approved by the mentor 21:32): kind minion_swing_ratio, label 500989 behaviour_hit_ratio weapon_plus, the Colossus 50115's non-critical Bone Smash 505229 hits over its own plain swings after the flat 100 (BasePoints 99 + DieSides 1; EffectRealPointsPerLevel[1] 0.0 in the server DBC set, so $505229ppl2 = 0) scaled by the run's armor_reduced_damage read of 505229 on the dummy, expected 1.0 in the 5% ratio band; the effect_value read stays as a readback. The cone breadth (\"all enemies in front of it\") is not measured by a second dummy: one dummy in front is hit. Attack (cast) proven. G-11 searched: server DBC set and class code read; MCP not queried (unavailable); WDB extracted/spells.json nothing found; exiles-db spell.csv = the DBC values (no independent weight); coa-obtainable: in the live capture and the shipped table. bindmysoul same (25%, +100), coabuildhub +100+1.0 per level; logs: 1244 Bone Smash hits, 807 Colossus swings, no 520376 event; exiles creature 50115 spells exclude 520376."
+    "reason": "C11 (claim \"to all enemies in front of it\"): counted pair 20261113-223959 / -224044 (worldserver 63241579861b built at 16a6f93785, server tree fa3c2908c8, 2 runs, 69 scenarios, 24 verdicts per run all ok, no flip, control arm in each entry): 500989 cone behaviour_fixed_count, a Colossus 50115 commanded at the primary four times strikes both additional dummies 1.33 and 2.67 yd beyond it with Bone Smash 505229 (104 degree cone, 8 yd), never the dummy 9 yd beyond the primary nor the one 4 yd behind the caster (about 5 yd behind the Colossus), both runs. Cycle 10 integration (mentor 22:02, split rule): the claim stated both the damage and the cone, so it is split: 'dealing Weapon Damage plus ${$505229m2+$505229ppl2}' counts on the weapon_plus ratio; 'to all enemies in front of it' is not final, route: a second dummy in front plus one behind (one dummy in front is hit today). Claim \"dealing Weapon Damage plus\": cycle 9 route (design review/c9-73-design.md, approved by the mentor 21:32): kind minion_swing_ratio, label 500989 behaviour_hit_ratio weapon_plus, the Colossus 50115's non-critical Bone Smash 505229 hits over its own plain swings after the flat 100 (BasePoints 99 + DieSides 1; EffectRealPointsPerLevel[1] 0.0 in the server DBC set, so $505229ppl2 = 0) scaled by the run's armor_reduced_damage read of 505229 on the dummy, expected 1.0 in the 5% ratio band; the effect_value read stays as a readback. The cone breadth (\"all enemies in front of it\") is not measured by a second dummy: one dummy in front is hit. Attack (cast) proven. G-11 searched: server DBC set and class code read; MCP not queried (unavailable); WDB extracted/spells.json nothing found; exiles-db spell.csv = the DBC values (no independent weight); coa-obtainable: in the live capture and the shipped table. bindmysoul same (25%, +100), coabuildhub +100+1.0 per level; logs: 1244 Bone Smash hits, 807 Colossus swings, no 520376 event; exiles creature 50115 spells exclude 520376. Necromancer ADR 0086 (2026-12-19): 500989 behaviour_hit_ratio weapon_plus updated to expected 2.0, strike_flat 200 (single dummy N = 1, (1 + 1 / N) target-count scaling with 10 / N soft cap above 10 targets from live Ascension logs and SpellCustomAttr.dbc row 19958 f4 = 0x80000000)."
   },
   {
     "spell": 503738,
@@ -4480,12 +4480,12 @@
   },
   {
     "spell": 805674,
-    "clause": "Casting Animate or Command spells now increases your haste by $805786s1% for $805786d,",
+    "clause": "Casting Animate or Command spells now increases your haste by $805786s2% for $805786d,",
     "claims": [
       {
-        "claim": "Casting Animate or Command spells now increases your haste by $805786s1%",
+        "claim": "Casting Animate or Command spells now increases your haste by $805786s2%",
         "labels": [
-          "805674 behaviour_metric_delta haste"
+          "805674 behaviour_metric_delta spell_haste"
         ]
       },
       {
@@ -4496,7 +4496,18 @@
       }
     ],
     "kind": "claim",
-    "reason": "G-11 searched: server DBC set and class code read; MCP not queried (unavailable); bindmysoul and coabuildhub '1% for 10 seconds, stacking 5 times'; coa-obtainable: in the live capture; logs: 805786 doses to 5 (2:125, 3:121, 4:114, 5:103). Observation: 805786 Effect[1] adds 10% spell haste, which the tooltip does not state."
+    "reason": "G-11 searched: server DBC set and class code read; MCP not queried (unavailable); bindmysoul and coabuildhub '1% for 10 seconds, stacking 5 times'; coa-obtainable: in the live capture; logs: 805786 doses to 5 (2:125, 3:121, 4:114, 5:103). Observation: 805786 Effect[1] adds 10% spell haste, which the tooltip does not state. Owner ruling 2026-12-14 (#15657 claim 2): the text names Effect[1], $805786s2 (10% spell haste); the claim is proven by the spell_haste label, the caster's cast speed multiplier after one stack (1 / 1.10). The haste label reads Effect[0], the 1% melee and ranged haste the text does not state, and is cited by no claim.",
+    "dbc_clause": "Casting Animate or Command spells now increases your haste by $805786s1% for $805786d,",
+    "text_source": {
+      "table": "coa_client_spell_description",
+      "file": "rev_20261214_15657_necromancer_mindless_fury_haste_text.sql",
+      "commit": null,
+      "pr": null,
+      "basis": "owner_ruling",
+      "ruling": "owner ruling 2026-12-14, #15657 claim 2 (keep 10%, fix the text)",
+      "spell": 805674,
+      "dbc_differs": "Description differs from Spell.dbc"
+    }
   },
   {
     "spell": 805674,
@@ -4505,7 +4516,17 @@
       "805674 behaviour_metric_delta stacks"
     ],
     "kind": "claim",
-    "reason": "G-11 searched: server DBC set and class code read; MCP not queried (unavailable); bindmysoul and coabuildhub '1% for 10 seconds, stacking 5 times'; coa-obtainable: in the live capture; logs: 805786 doses to 5 (2:125, 3:121, 4:114, 5:103)."
+    "reason": "G-11 searched: server DBC set and class code read; MCP not queried (unavailable); bindmysoul and coabuildhub '1% for 10 seconds, stacking 5 times'; coa-obtainable: in the live capture; logs: 805786 doses to 5 (2:125, 3:121, 4:114, 5:103).",
+    "text_source": {
+      "table": "coa_client_spell_description",
+      "file": "rev_20261214_15657_necromancer_mindless_fury_haste_text.sql",
+      "commit": null,
+      "pr": null,
+      "basis": "owner_ruling",
+      "ruling": "owner ruling 2026-12-14, #15657 claim 2 (keep 10%, fix the text)",
+      "spell": 805674,
+      "dbc_differs": "Description differs from Spell.dbc"
+    }
   },
   {
     "spell": 805675,

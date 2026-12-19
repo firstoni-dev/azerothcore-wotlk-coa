@@ -1,4 +1,5 @@
 /* Copyright (C) 2016+ AzerothCore, GNU AGPL v3. */
+#include "AscensionSmartHeal.h"
 #include "AscensionSunCleric.h"
 #include "AscensionSunClericData.h"
 #include "CellImpl.h"
@@ -194,21 +195,7 @@ std::list<Unit*> Nearby(Unit* center, float range)
 }
 std::list<Unit*> Allies(Player* player, Unit* center, float range, uint32 count)
 {
-    auto result = Nearby(center, range);
-    if (center->IsAlive() && std::find(result.begin(), result.end(), center) == result.end())
-        result.push_back(center);
-    result.remove_if([player](Unit* unit)
-    {
-        return (unit != player && !player->IsInRaidWith(unit)) || !player->IsFriendlyTo(unit);
-    });
-    result.sort([](Unit* a, Unit* b)
-    {
-        return a->GetHealthPct() == b->GetHealthPct() ? a->GetGUID() < b->GetGUID()
-                                                   : a->GetHealthPct() < b->GetHealthPct();
-    });
-    if (count && result.size() > count)
-        result.resize(count);
-    return result;
+    return AscensionSmartHeal::CollectRaidAllies(player, center, range, count, false);
 }
 bool Invocation(SpellInfo const* info)
 {
@@ -295,6 +282,21 @@ void StackWithoutRefresh(Player* player, uint32 id)
     else
         Cast(player, player, id);
 }
+void StackDuality(Player* player, uint32 schoolMask)
+{
+    if (!player || !player->HasAura(806116))
+        return;
+    if (player->HasAura(Sunset) && (schoolMask & SPELL_SCHOOL_MASK_HOLY))
+    {
+        player->RemoveAurasDueToSpell(807077);
+        Cast(player, player, 807061);
+    }
+    else if (player->HasAura(Sunrise) && (schoolMask & SPELL_SCHOOL_MASK_FIRE))
+    {
+        player->RemoveAurasDueToSpell(807061);
+        Cast(player, player, 807077);
+    }
+}
 bool Resource(Player* player, uint32 id, int32 delta)
 {
     if (!player || player->getClass() != CLASS_SUN_CLERIC || id != SolarPower)
@@ -314,6 +316,8 @@ bool Resource(Player* player, uint32 id, int32 delta)
 void ActivateDawn(Player* player)
 {
     Resource(player, SolarPower, -20);
+    player->RemoveAurasDueToSpell(Sunrise);
+    player->RemoveAurasDueToSpell(Sunset);
     Cast(player, player, Dawn);
     if (Aura* aura = player->GetAura(Dawn))
         aura->SetCharges(aura->CalcMaxCharges());

@@ -113,10 +113,11 @@
 #include "ScriptMgr.h"
 #include "ScriptedCreature.h"
 #include "SpellAuras.h"
+#include "Spell.h"
 #include "SpellInfo.h"
 #include "SpellMgr.h"
 #include "TemporarySummon.h"
-#include "SetisLoot.h"
+#include "WorldBossInstance.h"
 #include "zg_coa_common.h"
 
 #include <algorithm>
@@ -185,13 +186,17 @@ namespace
     constexpr uint32 FLEX_MIN_PLAYERS = 10;
     constexpr uint32 FLEX_MAX_PLAYERS = 40;
 
+    uint32 FlexPlayers(Creature* me)
+    {
+        return std::clamp<uint32>(me->GetMap()->GetPlayersCountExceptGMs(), FLEX_MIN_PLAYERS, FLEX_MAX_PLAYERS);
+    }
+
     void ApplyFlexHealth(Creature* me, uint32 offset = 0)
     {
         Level const* lv = LevelOf(me);
         if (!lv || !lv->health)
             return;
-        uint32 const players = std::clamp<uint32>(me->GetMap()->GetPlayersCountExceptGMs(), FLEX_MIN_PLAYERS,
-            FLEX_MAX_PLAYERS);
+        uint32 const players = FlexPlayers(me);
         float const pct = me->GetHealthPct();
         uint32 const health = lv->health * (players + offset);
         me->SetCreateHealth(health);
@@ -235,8 +240,26 @@ namespace
             damage = uint32(damage * _damage);
         }
 
+        void TrackFlexHealth(uint32 offset = 0)
+        {
+            _flexOffset = offset;
+            _flexPlayers = FlexPlayers(me);
+            ApplyFlexHealth(me, offset);
+        }
+
         void UpdateAI(uint32 diff) override
         {
+            if (_flexPlayers)
+            {
+                if (_flexTimer <= diff)
+                {
+                    _flexTimer = 1000;
+                    if (FlexPlayers(me) != _flexPlayers)
+                        TrackFlexHealth(_flexOffset);
+                }
+                else
+                    _flexTimer -= diff;
+            }
             if (!UpdateVictim())
                 return;
 
@@ -272,6 +295,9 @@ namespace
     protected:
         EventMap events;
         EventMap _clock;
+        uint32 _flexTimer = 0;
+        uint32 _flexPlayers = 0;
+        uint32 _flexOffset = 0;
         float _damage = 1.0f;
     };
 
@@ -299,44 +325,16 @@ namespace
 
     constexpr float SETIS_MELEE_REACH = 8.0f;
     constexpr float SETIS_METEOR_RADIUS = 10.0f;
-    constexpr int32 SETIS_METEOR_SOLO = 7000;
+    constexpr int32 SETIS_METEOR_SOLO = 18000;
     constexpr int32 SETIS_METEOR_PER_EXTRA = 1000;
-    constexpr int32 SETIS_METEOR_CAP = 14000;
+    constexpr int32 SETIS_METEOR_CAP = 25000;
     constexpr uint32 SETIS_MAP = 880;
     constexpr uint32 SETIS_SHRINE_TEXT = 64600;
-    constexpr uint32 ITEM_RUNE_OF_ASCENSION = 375250;
-    constexpr uint32 ITEM_BAZAAR_TOKEN = 975001;
-    constexpr uint32 ITEM_TREASURES_OF_AZEROTH = 1615011;
-    constexpr uint32 SETIS_RUNES = 250;
-    constexpr uint32 SETIS_TOKENS_MIN = 100;
-    constexpr uint32 SETIS_TOKENS_MAX = 150;
     constexpr uint8 SETIS_NORMAL_GROUP = 1;
     constexpr uint8 SETIS_HEROIC_GROUP = 2;
     Position const SetisEntrance = { -7922.047f, 1675.575f, 0.046f, 4.773f };
     Position const SetisShrine = { -7864.724f, 1326.674f, -7.357f, 5.4786f };
     constexpr float SETIS_SHRINE_ARRIVAL = 20.0f;
-
-    void GiveOrMail(Player* player, uint32 item, uint32 count)
-    {
-        ItemPosCountVec dest;
-        uint32 noSpace = 0;
-        player->CanStoreNewItem(NULL_BAG, NULL_SLOT, dest, item, count, &noSpace);
-        if (count > noSpace)
-            if (Item* stored = player->StoreNewItem(dest, item, true))
-                player->SendNewItem(stored, count - noSpace, true, false);
-        count = noSpace;
-        if (!count)
-            return;
-        CharacterDatabaseTransaction trans = CharacterDatabase.BeginTransaction();
-        MailDraft draft("Setis", "Your bags were full, so this part of your reward was sent by mail.");
-        if (Item* mailed = Item::CreateItem(item, count, player))
-        {
-            mailed->SaveToDB(trans);
-            draft.AddItem(mailed);
-        }
-        draft.SendMailTo(trans, MailReceiver(player), MailSender(MAIL_NORMAL, 0, MAIL_STATIONERY_GM));
-        CharacterDatabase.CommitTransaction(trans);
-    }
 
     struct boss_setis_coa : public custom_world_boss_coa
     {
@@ -348,14 +346,14 @@ namespace
             _frenzy = _armageddon = false;
             _marks.clear();
             me->SetLootMode(me->GetMap()->IsHeroic() ? LOOT_MODE_HARD_MODE_1 : LOOT_MODE_DEFAULT);
-            ApplyFlexHealth(me);
+            TrackFlexHealth();
             // Reflected Firebolts in the log: fire (and arcane) comes back.
             DoCastSelf(SPELL_FIRE_REFLECT, true);
         }
 
         void JustEngagedWith(Unit* who) override
         {
-            ApplyFlexHealth(me);
+            TrackFlexHealth();
             custom_world_boss_coa::JustEngagedWith(who);
         }
 
@@ -399,6 +397,11 @@ namespace
             }
         }
 
+        uint32 BeforeDamageScaling(uint32 damage) const
+        {
+            return _damage > 0.0f ? uint32(std::ceil(damage / _damage)) : damage;
+        }
+
         void MarkLightning()
         {
             std::vector<Player*> pool = PlayersWithin(me, 100.0f);
@@ -432,13 +435,12 @@ namespace
                 for (uint32 i = coa_setis::MinItems; i < coa_setis::LootItems(raid); ++i)
                     loot->Process(me->loot, LootTemplates_Creature, me->GetLootMode(), looter, group);
             }
-            map->DoForAllPlayers([](Player* player)
+            InstanceSave* save = map->GetId() == SETIS_MAP
+                ? sInstanceSaveMgr->GetInstanceSave(map->GetInstanceId()) : nullptr;
+            map->DoForAllPlayers([save](Player* player)
             {
-                if (player->IsGameMaster())
-                    return;
-                GiveOrMail(player, ITEM_RUNE_OF_ASCENSION, SETIS_RUNES);
-                GiveOrMail(player, ITEM_BAZAAR_TOKEN, urand(SETIS_TOKENS_MIN, SETIS_TOKENS_MAX));
-                GiveOrMail(player, ITEM_TREASURES_OF_AZEROTH, 1);
+                if (!player->IsGameMaster())
+                    coa_world_boss_instance::RewardKill(player, save, "Setis");
             });
         }
 
@@ -447,7 +449,13 @@ namespace
             if (spell->Id == SPELL_CALL_LIGHTNING)
             {
                 for (Position const& mark : _marks)
-                    CastAt(mark, SPELL_LIGHTNING_STRIKE);
+                {
+                    SpellCastTargets targets;
+                    targets.SetDst(mark);
+                    CustomSpellValues values;
+                    values.AddSpellMod(SPELLVALUE_BASE_POINT1, BeforeDamageScaling(2250));
+                    me->CastSpell(targets, sSpellMgr->GetSpellInfo(SPELL_LIGHTNING_STRIKE), &values, TRIGGERED_FULL_MASK);
+                }
                 _marks.clear();
             }
             else if (spell->Id == SPELL_ARMAGEDDON)
@@ -470,7 +478,7 @@ namespace
                     SETIS_METEOR_CAP);
                 uint32 const share = uint32(total / hit.size());
                 for (Player* p : hit)
-                    SpellDamage(me, p, SPELL_METEOR, share, SPELL_SCHOOL_MASK_FIRE);
+                    SpellDamage(me, p, SPELL_METEOR, BeforeDamageScaling(share), SPELL_SCHOOL_MASK_FIRE);
             }
         }
 
@@ -521,10 +529,14 @@ namespace
             CloseGossipMenuFor(player);
             if (action != GOSSIP_ACTION_INFO_DEF + 1 || !player->IsAlive())
                 return true;
-            // Only the Normal difficulties are open for now.
-            if (player->GetRaidDifficulty() > RAID_DIFFICULTY_25MAN_NORMAL)
+            if (!coa_world_boss_instance::IsNormalRaid(player))
             {
                 ChatHandler(player->GetSession()).SendNotification("Setis only answers the Normal difficulty.");
+                return true;
+            }
+            if (!player->IsGameMaster() && !RaidRelease::IsRaidReleased(SETIS_MAP, RaidRelease::ReleasedStage()))
+            {
+                ChatHandler(player->GetSession()).SendNotification("Setis is not available yet.");
                 return true;
             }
             player->TeleportTo(SETIS_MAP, SetisEntrance.GetPositionX(), SetisEntrance.GetPositionY(),
@@ -629,24 +641,10 @@ namespace
     {
         explicit boss_snowgrave_coa(Creature* creature) : custom_world_boss_coa(creature) { }
 
-        void ApplyFlex()
-        {
-            Level const* lv = LevelOf(me);
-            if (!lv || !lv->health)
-                return;
-            uint32 const players = std::clamp<uint32>(me->GetMap()->GetPlayersCountExceptGMs(), 10, 40);
-            float const pct = me->GetHealthPct();
-            uint32 const health = lv->health * players;
-            me->SetCreateHealth(health);
-            me->SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(health));
-            me->UpdateMaxHealth();
-            me->SetHealth(std::max<uint32>(uint32(me->GetMaxHealth() * pct / 100.0f), 1));
-            me->ResetPlayerDamageReq();
-        }
-
         void JustEngagedWith(Unit* who) override
         {
-            ApplyFlex();
+            TrackFlexHealth();
+            me->ResetPlayerDamageReq();
             custom_world_boss_coa::JustEngagedWith(who);
         }
 
@@ -655,7 +653,8 @@ namespace
             custom_world_boss_coa::Reset();
             me->SetLootMode(me->GetMap()->IsHeroic() ? LOOT_MODE_HARD_MODE_1 : LOOT_MODE_DEFAULT);
             _hailImpacts.clear();
-            ApplyFlex();
+            TrackFlexHealth();
+            me->ResetPlayerDamageReq();
             DoCastSelf(SPELL_FROZEN_CLUB, true);
             _stomps = 0;
             ClearIcicles();
@@ -1041,6 +1040,7 @@ namespace
         GO_SOGGOTH_RIFT         = 978100,
         GO_PHAGE_RIFT           = 978101,
         SPELL_SHADOWFORM        = 16592,
+        SPELL_BERSERK           = 26662,
     };
 
     constexpr std::array<uint32, 3> SoggothHeralds = { NPC_CORLA, NPC_AZIL, NPC_DRAHGA };
@@ -1096,10 +1096,13 @@ namespace
 
     enum SoggothEvents
     {
-        EG_BEAM = 1, EG_TEAR, EG_FIERCE, EG_NIGHTMARE, EG_VISIONS,
+        EG_BEAM = 1, EG_TEAR, EG_FIERCE, EG_NIGHTMARE, EG_VISIONS, EG_ENRAGE,
         TG_TEAR_SECOND, TG_NIGHTMARE, TG_REND,
     };
 
+    constexpr uint8 SAY_RITE_CALL = 0;
+    constexpr uint8 SAY_RITE_CHANT = 1;
+    constexpr Milliseconds HERALD_CHASE = 6s;
     constexpr float TEAR_RADIUS = 5.0f;
     constexpr uint32 TEAR_SECONDS = 20;
 
@@ -1115,7 +1118,7 @@ namespace
             _rp.CancelAll();
             _landing.CancelAll();
             _rising = false;
-            ApplyFlexHealth(me, SOGGOTH_HEALTH_OFFSET);
+            TrackFlexHealth(SOGGOTH_HEALTH_OFFSET);
             Shield(HeraldsAlive());
         }
 
@@ -1131,6 +1134,23 @@ namespace
                 if (me->FindNearestCreature(entry, HERALD_RANGE, true))
                     return true;
             return false;
+        }
+
+        bool HeraldsEngaged()
+        {
+            for (uint32 entry : SoggothHeralds)
+            {
+                Creature* herald = me->FindNearestCreature(entry, HERALD_RANGE, true);
+                if (herald && (herald->IsInCombat() || herald->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE)))
+                    return true;
+            }
+            return false;
+        }
+
+        void HeraldSay(uint32 entry, uint8 group)
+        {
+            if (Creature* herald = me->FindNearestCreature(entry, HERALD_RANGE, true))
+                herald->AI()->Talk(group);
         }
 
         bool HeraldsFallen()
@@ -1181,10 +1201,18 @@ namespace
                 me->SummonGameObject(GO_SOGGOTH_RIFT, me->GetPositionX(), me->GetPositionY(),
                     me->GetPositionZ(), me->GetOrientation(), 0, 0, 0, 0, SOGGOTH_RIFT_SECONDS, true,
                     GO_SUMMON_TIMED_DESPAWN);
-            }).Schedule(3s, [this](TaskContext)
+            }).Schedule(1s, [this](TaskContext) { HeraldSay(NPC_CORLA, SAY_RITE_CALL); })
+            .Schedule(3500ms, [this](TaskContext) { HeraldSay(NPC_AZIL, SAY_RITE_CALL); })
+            .Schedule(6s, [this](TaskContext) { HeraldSay(NPC_DRAHGA, SAY_RITE_CALL); })
+            .Schedule(8500ms, [this](TaskContext)
+            {
+                for (uint32 entry : SoggothHeralds)
+                    HeraldSay(entry, SAY_RITE_CHANT);
+            }).Schedule(10500ms, [this](TaskContext)
             {
                 me->SetVisible(true);
-            }).Schedule(5s, [this](TaskContext)
+                Talk(SAY_RITE_CALL);
+            }).Schedule(13s, [this](TaskContext)
             {
                 for (uint32 entry : SoggothHeralds)
                     if (Creature* herald = me->FindNearestCreature(entry, HERALD_RANGE, true))
@@ -1212,7 +1240,7 @@ namespace
             {
                 _landing.CancelAll();
                 Ground();
-                me->SetVisible(false);
+                me->SetVisible(HeraldsEngaged());
                 EnsureFocus();
                 me->SetUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
                 if (!me->HasAura(SPELL_TWILIGHT_SHIELD))
@@ -1248,6 +1276,8 @@ namespace
                 {
                     _heraldCheck = 1s;
                     bool const alive = HeraldsAlive();
+                    if (_shielded && !_rising)
+                        me->SetVisible(HeraldsEngaged());
                     if (!_rising && HeraldsFallen() && PlayersWithin(me, HERALD_RANGE).empty())
                         AbandonRite();
                     else if (_rising)
@@ -1271,7 +1301,7 @@ namespace
 
         void JustEngagedWith(Unit* who) override
         {
-            ApplyFlexHealth(me, SOGGOTH_HEALTH_OFFSET);
+            TrackFlexHealth(SOGGOTH_HEALTH_OFFSET);
             custom_world_boss_coa::JustEngagedWith(who);
         }
 
@@ -1298,6 +1328,7 @@ namespace
             events.ScheduleEvent(EG_FIERCE, 10500ms);
             events.ScheduleEvent(EG_NIGHTMARE, 13200ms);
             events.ScheduleEvent(EG_VISIONS, 22100ms);
+            events.ScheduleEvent(EG_ENRAGE, 10min);
             _clock.ScheduleEvent(TG_TEAR_SECOND, 1s);
         }
 
@@ -1312,6 +1343,7 @@ namespace
                     break;
                 case EG_FIERCE:  DoCastVictim(SPELL_FIERCE_BLOW); events.Repeat(7800ms); break;
                 case EG_VISIONS: DoCastAOE(SPELL_VISIONS);        events.Repeat(45s);    break;
+                case EG_ENRAGE:  DoCastSelf(SPELL_BERSERK, true);                        break;
                 case EG_TEAR:
                     if (Unit* t = RandomPlayer())
                     {
@@ -1451,6 +1483,9 @@ namespace
             custom_world_boss_coa::Reset();
             ApplyFlexHealth(me);
             _tears.clear();
+            _chase.CancelAll();
+            _chasing = false;
+            me->SetCombatMovement(false);
         }
 
         void Restore()
@@ -1458,6 +1493,8 @@ namespace
             _fallen = false;
             _rising = false;
             me->GetMotionMaster()->Clear();
+            _chase.CancelAll();
+            _chasing = false;
             me->SetDisableGravity(false);
             me->SetCanFly(false);
             me->RemoveUnitFlag(UNIT_FLAG_NON_ATTACKABLE | UNIT_FLAG_NOT_SELECTABLE);
@@ -1495,6 +1532,8 @@ namespace
             _rising = true;
             events.Reset();
             _clock.Reset();
+            _chase.CancelAll();
+            _chasing = false;
             _tears.clear();
             me->InterruptNonMeleeSpells(true);
             me->SetReactState(REACT_PASSIVE);
@@ -1527,6 +1566,12 @@ namespace
         {
             me->InterruptNonMeleeSpells(false);
             ApplyFlexHealth(me);
+            if (Creature* boss = me->FindNearestCreature(NPC_SOGGOTH, HERALD_RANGE, true))
+                boss->SetVisible(true);
+            for (uint32 entry : SoggothHeralds)
+                if (Creature* other = me->FindNearestCreature(entry, HERALD_RANGE, true))
+                    if (other != me && !other->IsInCombat() && !other->HasUnitFlag(UNIT_FLAG_NOT_SELECTABLE))
+                        DoZoneInCombat(other, HERALD_RANGE);
             custom_world_boss_coa::JustEngagedWith(who);
         }
 
@@ -1549,7 +1594,28 @@ namespace
             }
             if (!me->IsInCombat())
                 Beam(diff);
+            else
+                Chase(diff);
             custom_world_boss_coa::UpdateAI(diff);
+        }
+
+        void Chase(uint32 diff)
+        {
+            _chase.Update(diff);
+            if (_chasing || !me->IsSpellProhibited(SPELL_SCHOOL_MASK_ALL))
+                return;
+            _chasing = true;
+            me->SetCombatMovement(true);
+            if (Unit* victim = me->GetVictim())
+                me->GetMotionMaster()->MoveChase(victim);
+            _chase.Schedule(HERALD_CHASE, [this](TaskContext)
+            {
+                _chasing = false;
+                me->SetCombatMovement(false);
+                me->GetMotionMaster()->MovementExpiredOnSlot(MOTION_SLOT_ACTIVE, false);
+                me->StopMoving();
+                me->GetMotionMaster()->MoveIdle();
+            });
         }
 
         void Schedule() override
@@ -1563,6 +1629,11 @@ namespace
 
         void Execute(uint32 eventId) override
         {
+            if (_chasing && (eventId == EH_MAIN || eventId == EH_SECOND))
+            {
+                events.Repeat(1s);
+                return;
+            }
             Unit* t = RandomPlayer(false);
             switch (eventId)
             {
@@ -1671,6 +1742,8 @@ namespace
         }
 
     private:
+        bool _chasing = false;
+        TaskScheduler _chase;
         bool _fallen = false;
         bool _rising = false;
         Milliseconds _beamCheck = 0ms;
@@ -2044,21 +2117,6 @@ namespace
     {
         explicit boss_atalzul_coa(Creature* creature) : custom_world_boss_coa(creature), _summons(creature) { }
 
-        void ApplyFlex()
-        {
-            Level const* lv = LevelOf(me);
-            if (!lv || !lv->health)
-                return;
-            uint32 const players = std::clamp<uint32>(me->GetMap()->GetPlayersCountExceptGMs(), 10, 40);
-            float const pct = me->GetHealthPct();
-            uint32 const health = lv->health * players;
-            me->SetCreateHealth(health);
-            me->SetStatFlatModifier(UNIT_MOD_HEALTH, BASE_VALUE, float(health));
-            me->UpdateMaxHealth();
-            me->SetHealth(std::max<uint32>(uint32(me->GetMaxHealth() * pct / 100.0f), 1));
-            me->ResetPlayerDamageReq();
-        }
-
         template <typename F>
         void ForVessels(F&& f)
         {
@@ -2073,7 +2131,8 @@ namespace
         {
             custom_world_boss_coa::Reset();
             me->SetLootMode(me->GetMap()->IsHeroic() ? LOOT_MODE_HARD_MODE_1 : LOOT_MODE_DEFAULT);
-            ApplyFlex();
+            TrackFlexHealth();
+            me->ResetPlayerDamageReq();
             _summons.DespawnAll();
             _nextVeil = 80;
             _phase = false;
@@ -2095,7 +2154,8 @@ namespace
 
         void JustEngagedWith(Unit* who) override
         {
-            ApplyFlex();
+            TrackFlexHealth();
+            me->ResetPlayerDamageReq();
             custom_world_boss_coa::JustEngagedWith(who);
             if (Creature* rogg = me->FindNearestCreature(NPC_ZULROGG, 400.0f))
                 if (!rogg->IsInCombat())
@@ -2535,12 +2595,12 @@ namespace
             _angry = false;
             _crab = false;
             _summons.DespawnAll();
-            ApplyFlexHealth(me);
+            TrackFlexHealth();
         }
 
         void JustEngagedWith(Unit* who) override
         {
-            ApplyFlexHealth(me);
+            TrackFlexHealth();
             custom_world_boss_coa::JustEngagedWith(who);
             Position const center = me->GetHomePosition();
             for (float arc : KALDROS_WITCH_ARCS)
